@@ -1,0 +1,29 @@
+{
+  "name": "dockterm",
+  "productName": "dockterm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Small Windows SSH terminal with password memory, quick commands, and ZMODEM",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nephen/dockterm.git"
+  },
+  "main": "src/main.js",
+  "scripts": {
+    "build": "esbuild renderer/app.js --bundle --outfile=renderer/bundle.js --format=iife --platform=browser",
+    "start": "npm run build && electron .",
+    "test": "node src/prompt.test.js && node src/zmodem-feed.test.js"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-search": "^0.15.0",
+    "@xterm/xterm": "^5.5.0",
+    "koffi": "^2.14.1",
+    "zmodem.js": "^0.1.10"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "esbuild": "^0.25.0"
+  }
+}

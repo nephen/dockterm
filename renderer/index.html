@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>dockterm</title>
+  <link rel="stylesheet" href="./xterm.css">
+  <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+  <aside>
+    <div class="side-head">
+      <strong>dockterm</strong>
+      <div>
+        <button id="add-session" title="新建会话">会话</button>
+        <button id="add-folder" title="新建分组">分组</button>
+      </div>
+    </div>
+    <input id="filter" placeholder="搜索名称 / IP / 用户名">
+    <div id="sessions"></div>
+    <div class="side-foot">第一次在密码提示后输入，会按 IP + 端口 + 用户名记住。右侧快速命令双击后发到当前会话。</div>
+  </aside>
+  <main>
+    <header>
+      <div id="tabs"></div>
+      <div class="tools">
+        <button id="upload">上传</button>
+        <button id="download">下载</button>
+        <button id="reconnect">重连</button>
+        <button id="disconnect">断开</button>
+        <button id="find">查找</button>
+        <button id="quick">快速命令</button>
+        <button id="settings">设置</button>
+      </div>
+    </header>
+    <form id="searchbar" hidden>
+      <input id="search-input" placeholder="查找">
+      <button type="submit">下一个</button>
+      <button type="button" id="search-prev">上一个</button>
+      <button type="button" id="search-close" onclick="document.getElementById('searchbar').hidden=true">关闭</button>
+    </form>
+    <div id="workspace">
+      <div id="stage"></div>
+      <section id="quickbar">
+        <div class="quick-head"><span>本会话</span><button id="session-command-add" type="button">新建</button></div>
+        <div id="session-quick-list"></div>
+        <div class="quick-head"><span>全部会话</span><button id="quick-add" type="button">新建</button></div>
+        <div id="quick-list"></div>
+      </section>
+    </div>
+    <footer id="status">未连接</footer>
+  </main>
+  <dialog id="modal"><form id="modal-form" method="dialog"></form></dialog>
+  <script src="./bundle.js"></script>
+</body>
+</html>

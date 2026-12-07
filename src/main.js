@@ -1,0 +1,785 @@
+const { app, BrowserWindow, Menu, nativeImage, ipcMain, dialog, clipboard } = require("electron");
+const path = require("path");
+const fs = require("fs");
+const crypto = require("crypto");
+const { spawn } = require("child_process");
+const http = require("http");
+const store = require("./store");
+const vault = require("./vault");
+const { FillController, consumeTypedSecret, shellPrompt } = require("./prompt");
+const { feedZmodem } = require("./zmodem-feed");
+const Zmodem = require("zmodem.js");
+
+const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+const terms = new Map();
+const secretCache = new Map();
+let state;
+let dataFile;
+let vaultFile;
+let host;
+let hostBuf = "";
+let quitting = false;
+let win;
+
+function findNode() {
+  if (process.versions.electron) return process.execPath;
+  const found = [process.env.DOCKTERM_NODE, "D:\\nodejs\\node.exe", "C:\\Program Files\\nodejs\\node.exe"]
+    .filter(Boolean)
+    .find((file) => fs.existsSync(file));
+  if (!found) throw new Error("找不到 node.exe，设 DOCKTERM_NODE");
+  return found;
+}
+
+function send(channel, payload) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+function status(id, text) {
+  send("status", { id, text });
+}
+
+function hostSend(msg) {
+  if (!host || !host.stdin.writable) throw new Error("终端进程没起来");
+  host.stdin.write(JSON.stringify(msg) + "\n");
+}
+
+function writePty(id, data) {
+  const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
+  hostSend({ op: "write", id, data: buf.toString("base64") });
+}
+
+function quoteWin(arg) {
+  const text = String(arg);
+  if (!/[ \t"]/.test(text)) return text;
+  return '"' + text.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1") + '"';
+}
+
+function shQuote(text) {
+  return "'" + String(text).replace(/'/g, `'\\''`) + "'";
+}
+
+function sshCommand(session, usePassword) {
+  const user = session.username || "root";
+  const args = [SSH, "-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", usePassword ? "NumberOfPasswordPrompts=3" : "BatchMode=yes", "-p", String(session.port), user + "@" + session.host];
+  return args.map(quoteWin).join(" ");
+}
+
+function normalizeHotkey(spec) {
+  const text = String(spec || "").trim();
+  if (!text) return "";
+  const parts = text.split("+").filter(Boolean);
+  const key = parts.pop();
+  const mods = [];
+  for (const part of parts) {
+    const name = part.toLowerCase();
+    if (name === "ctrl" || name === "control") mods.push("Ctrl");
+    else if (name === "alt") mods.push("Alt");
+    else if (name === "shift") mods.push("Shift");
+    else throw new Error("快捷键只能用 Ctrl、Alt、Shift");
+  }
+  return [...mods, key.length === 1 ? key.toUpperCase() : key].join("+");
+}
+
+function hotkeyTaken(spec, except) {
+  if (!spec) return false;
+  return state.sessions.some((s) => s.hotkey === spec && s.id !== except)
+    || state.quickCommands.some((q) => q.hotkey === spec && q.id !== except);
+}
+
+function cacheKey(kind, session) {
+  return vault.entryKey(kind, session.host, session.port, session.username);
+}
+
+async function remember(kind, session, secret) {
+  await vault.set(vaultFile, kind, session.host, session.port, session.username, secret);
+  secretCache.set(cacheKey(kind, session), secret || "");
+}
+
+async function recall(kind, session) {
+  const key = cacheKey(kind, session);
+  if (secretCache.has(key)) return secretCache.get(key);
+  const secret = await vault.get(vaultFile, kind, session.host, session.port, session.username);
+  secretCache.set(key, secret || "");
+  return secret || "";
+}
+
+async function secretFor(session, kind) {
+  if (kind === "sudo" && !session.sudoSame) {
+    return (await recall("sudo", session)) || (await recall("login", session));
+  }
+  return recall("login", session);
+}
+
+function downloadDir() {
+  return state.settings.downloadDir || app.getPath("downloads");
+}
+
+function safeName(name) {
+  const base = path.basename(String(name || "download.bin")).replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_");
+  return base && base !== "." && base !== ".." ? base : "download.bin";
+}
+
+async function sendFileList(term, zsession, filePaths) {
+  let filesRemaining = filePaths.length;
+  let bytesRemaining = filePaths.reduce((sum, file) => sum + fs.statSync(file).size, 0);
+  for (const file of filePaths) {
+    const size = fs.statSync(file).size;
+    const name = path.basename(file);
+    const xfer = await zsession.send_offer({
+      name, size, mode: 0o644, files_remaining: filesRemaining, bytes_remaining: bytesRemaining,
+    });
+    if (xfer) {
+      let sent = 0;
+      let shown = 0;
+      for await (const chunk of fs.createReadStream(file, { highWaterMark: 8192 })) {
+        await xfer.send(chunk);
+        sent += chunk.length;
+        if (sent - shown >= 256 * 1024 || sent === size) {
+          shown = sent;
+          const pct = size ? Math.floor(sent * 100 / size) : 100;
+          status(term.id, `上传 ${name} ${pct}%  ${sent}/${size}`);
+        }
+      }
+      await xfer.end();
+      status(term.id, `已上传 ${name}（${size} 字节）`);
+    } else status(term.id, "远端拒绝 " + name);
+    filesRemaining -= 1;
+    bytesRemaining -= size;
+  }
+  await zsession.close();
+  send("data", { id: term.id, data: Buffer.from("\r\n") });
+}
+
+async function sendFiles(term, zsession) {
+  const picked = await dialog.showOpenDialog(win, {
+    title: "选择要上传的文件",
+    properties: ["openFile", "multiSelections"],
+  });
+  if (picked.canceled || !picked.filePaths.length) {
+    await zsession.close();
+    status(term.id, "已取消上传");
+    return;
+  }
+  await sendFileList(term, zsession, picked.filePaths);
+}
+
+function receiveFiles(term, zsession) {
+  const dir = downloadDir();
+  fs.mkdirSync(dir, { recursive: true });
+  return new Promise((resolve) => {
+    zsession.on("offer", async (offer) => {
+      const details = offer.get_details();
+      let dest = path.join(dir, safeName(details.name));
+      if (fs.existsSync(dest)) dest = path.join(dir, Date.now() + "-" + safeName(details.name));
+      const out = fs.createWriteStream(dest);
+      let got = 0;
+      let shown = 0;
+      const total = Number(details.size) || 0;
+      const show = () => {
+        const pct = total ? Math.min(100, Math.floor(got * 100 / total)) : 0;
+        status(term.id, total ? `接收 ${path.basename(dest)} ${pct}%  ${got}/${total}` : `接收 ${path.basename(dest)} ${got} 字节`);
+      };
+      show();
+      try {
+        const original = offer._input_handler.bind(offer);
+        offer._input_handler = (payload) => {
+          // zmodem.js counts these bytes once in the session and again in the offer.
+          if (offer._file_offset > term.sentry.get_confirmed_session()._file_offset) {
+            offer._file_offset -= payload.length;
+          }
+          return original(payload);
+        };
+        await offer.accept({
+          on_input: (octets) => {
+            const chunk = Buffer.from(octets);
+            got += chunk.length;
+            out.write(chunk);
+            if (got - shown >= 256 * 1024) { shown = got; show(); }
+          },
+        });
+        await new Promise((done, reject) => {
+          out.on("error", reject);
+          out.end(() => done());
+        });
+        status(term.id, `已保存 ${dest}（${got} 字节）`);
+      } catch (err) {
+        out.destroy();
+        try { offer.skip(); } catch { /* already finished */ }
+        status(term.id, "接收失败: " + err.message);
+      }
+    });
+    zsession.on("session_end", () => {
+      send("data", { id: term.id, data: Buffer.from("\r\n") });
+      resolve();
+    });
+    zsession.start();
+  });
+}
+
+function attachZmodem(term) {
+  let active = false;
+  term.zActive = () => active;
+  term.sentry = new Zmodem.Sentry({
+    to_terminal(octets) {
+      if (active) send("data", { id: term.id, data: Buffer.from(octets) });
+    },
+    sender(octets) {
+      try {
+        writePty(term.id, Buffer.from(octets));
+      } catch (err) {
+        status(term.id, "ZMODEM 发送失败: " + (err && err.message ? err.message : err));
+      }
+    },
+    on_retract() {
+      active = false;
+      status(term.id, "ZMODEM 已取消");
+    },
+    async on_detect(detection) {
+      active = true;
+      status(term.id, "ZMODEM 传输");
+      try {
+        const zsession = detection.confirm();
+        if (zsession.type === "send") {
+          const queued = term.queuedUploads || [];
+          term.queuedUploads = [];
+          if (queued.length) await sendFileList(term, zsession, queued);
+          else await sendFiles(term, zsession);
+        }
+        else await receiveFiles(term, zsession);
+      } catch (err) {
+        status(term.id, "ZMODEM 失败: " + (err && err.message ? err.message : err));
+        try { detection.deny(); } catch { /* already confirmed */ }
+      } finally {
+        active = false;
+      }
+    },
+  });
+}
+
+function consumeZmodem(term, buf) {
+  feedZmodem(term.sentry, buf, term);
+}
+
+async function handleFill(term, text) {
+  const session = state.sessions.find((item) => item.id === term.id);
+  if (!session) return;
+  for (const action of term.fill.push(text)) {
+    if (action.type === "reject") {
+      term.capture = { kind: action.kind, buf: "" };
+      status(term.id, (action.kind === "sudo" ? "sudo 密码" : "登录密码") + "被拒绝，再输入一次就会覆盖记忆");
+    } else if (action.type === "capture") {
+      if (!term.capture || term.capture.kind !== action.kind) term.capture = { kind: action.kind, buf: "" };
+      status(term.id, action.kind === "sudo" ? "等待 sudo 密码" : "等待登录密码");
+    } else if (action.type === "prompt") {
+      const secret = await secretFor(session, action.kind);
+      const enabled = term.arm || (action.kind === "login" ? session.autoFillLogin : session.autoFillSudo);
+      if (secret && enabled) {
+        term.arm = false;
+        term.fill.markSent(action.kind);
+        term.capture = null;
+        writePty(term.id, secret + "\r");
+        status(term.id, action.kind === "sudo" ? "已填入 sudo 密码" : "已填入登录密码");
+      } else {
+        term.capture = { kind: action.kind, buf: "" };
+        status(term.id, (action.kind === "sudo" ? "sudo" : "登录") + "密码未记住，输入一次后按 IP 保存");
+      }
+    }
+  }
+}
+
+function onHostLine(line) {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.ev === "data") {
+    const term = terms.get(msg.id);
+    const buf = Buffer.from(msg.data, "base64");
+    if (!term || (msg.gen && term.gen !== msg.gen)) return;
+    const wasActive = term.zActive();
+    try { consumeZmodem(term, buf); } catch (err) {
+      status(msg.id, "ZMODEM 错误: " + (err && err.message ? err.message : err));
+    }
+    if (!term.zActive()) {
+      send("data", { id: msg.id, data: buf });
+      if (!wasActive) {
+        const text = buf.toString("utf8");
+        const plain = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").trim();
+        if (!term.ready && plain && !/password|密码/i.test(plain)) {
+          term.ready = true;
+          const session = state.sessions.find((item) => item.id === msg.id);
+          status(msg.id, "已连接 " + (session ? (session.username || "root") + "@" + session.host : ""));
+        }
+        handleFill(term, text).catch((err) => status(msg.id, err.message));
+      }
+    }
+    return;
+  }
+  if (msg.ev === "exit") {
+    const term = terms.get(msg.id);
+    if (term && msg.gen && term.gen !== msg.gen) return;
+    terms.delete(msg.id);
+    send("exit", { id: msg.id, code: msg.code });
+    status(msg.id, "已断开 (" + msg.code + ")");
+    return;
+  }
+  if (msg.ev === "error") {
+    terms.delete(msg.id);
+    status(msg.id, msg.message);
+    send("exit", { id: msg.id, code: 1 });
+  }
+}
+
+function startHost() {
+  host = spawn(findNode(), [path.join(__dirname, "pty-host.js")], {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  host.stdout.on("data", (chunk) => {
+    hostBuf += chunk.toString("utf8");
+    let nl;
+    while ((nl = hostBuf.indexOf("\n")) >= 0) {
+      const line = hostBuf.slice(0, nl);
+      hostBuf = hostBuf.slice(nl + 1);
+      if (line.trim()) onHostLine(line);
+    }
+  });
+  host.stderr.on("data", (chunk) => {
+    fs.appendFileSync(path.join(app.getPath("userData"), "dockterm.log"), chunk);
+  });
+  host.on("exit", () => {
+    for (const id of [...terms.keys()]) {
+      terms.delete(id);
+      send("exit", { id, code: 1 });
+    }
+    if (!quitting) startHost();
+  });
+}
+
+async function connect(id, cols, rows) {
+  if (terms.has(id)) return;
+  const session = state.sessions.find((item) => item.id === id);
+  if (!session) throw new Error("会话不存在");
+  if (!fs.existsSync(SSH)) throw new Error("找不到 " + SSH);
+  const secret = await secretFor(session, "login");
+  const term = { id, gen: crypto.randomUUID(), fill: new FillController(), capture: null, arm: false, tail: Buffer.alloc(0) };
+  attachZmodem(term);
+  terms.set(id, term);
+  hostSend({
+    op: "spawn",
+    id,
+    gen: term.gen,
+    command: sshCommand(session, Boolean(secret)),
+    cwd: app.getPath("home"),
+    cols: cols || 80,
+    rows: rows || 24,
+    env: secret ? {
+      SSH_ASKPASS: path.join(__dirname, "askpass.cmd"),
+      SSH_ASKPASS_REQUIRE: "force",
+      DISPLAY: "1",
+      DOCKTERM_NODE: findNode(),
+      ELECTRON_RUN_AS_NODE: "1",
+      DOCKTERM_SSH_PASS: secret,
+    } : undefined,
+  });
+  status(id, "正在连接 " + (session.username || "root") + "@" + session.host);
+}
+
+function cleanSession(input, prev) {
+  const hostName = String(input.host || "").trim();
+  if (!/^[A-Za-z0-9_.:[\]-]+$/.test(hostName)) throw new Error("主机只能是 IP 或域名");
+  const port = Number(input.port || 22);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("端口不合法");
+  const username = String(input.username || "").trim() || "root";
+  if (!/^[A-Za-z0-9_.\\-]+$/.test(username)) throw new Error("用户名含不支持的字符");
+  const id = prev?.id || crypto.randomUUID();
+  return {
+    id,
+    folderId: String(input.folderId || ""),
+    name: String(input.name || "").trim() || hostName,
+    host: hostName,
+    port,
+    username,
+    note: String(input.note || "").slice(0, 200),
+    commands: Array.isArray(prev?.commands) ? prev.commands : [],
+    sudoSame: input.sudoSame !== false,
+    autoFillLogin: input.autoFillLogin !== false,
+    autoFillSudo: input.autoFillSudo !== false,
+  };
+}
+
+function publicState() {
+  return {
+    folders: state.folders,
+    sessions: state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo }) => ({
+      id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo,
+      connected: terms.has(id),
+    })),
+    quickCommands: state.quickCommands,
+  };
+}
+
+async function upsertSession(input) {
+  if (input.group) {
+    const name = String(input.group).trim();
+    let folder = state.folders.find((item) => item.name === name);
+    if (!folder) {
+      folder = { id: crypto.randomUUID(), name };
+      state.folders.push(folder);
+    }
+    input.folderId = folder.id;
+  }
+  const prev = state.sessions.find((item) => item.id === input.id)
+    || state.sessions.find((item) => item.host === input.host && item.port === Number(input.port || 22) && item.username === (input.username || "root"));
+  const session = cleanSession(input, prev);
+  if (prev) Object.assign(prev, session);
+  else state.sessions.push(session);
+  if (input.password) await remember("login", session, input.password);
+  if (!session.sudoSame && input.sudoPassword) await remember("sudo", session, input.sudoPassword);
+  if (session.sudoSame) await remember("sudo", session, "");
+  store.save(dataFile, state);
+  send("state", state);
+  return { id: session.id, host: session.host, port: session.port, username: session.username };
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      if (!text) return resolve({});
+      try { resolve(JSON.parse(text)); } catch { reject(new Error("请求体不是 JSON")); }
+    });
+    req.on("error", reject);
+  });
+}
+
+function startApi() {
+  const token = crypto.randomBytes(16).toString("hex");
+  const apiFile = path.join(app.getPath("userData"), "api.json");
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const sendJson = (code, body) => {
+      res.writeHead(code, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(body));
+    };
+    if (req.headers.authorization !== "Bearer " + token) return sendJson(401, { error: "unauthorized" });
+    try {
+      if (req.method === "GET" && url.pathname === "/v1/state") return sendJson(200, publicState());
+      if (req.method === "POST" && url.pathname === "/v1/sessions") {
+        const body = await readBody(req);
+        const items = Array.isArray(body.sessions) ? body.sessions : [body];
+        const saved = [];
+        for (const item of items) saved.push(await upsertSession(item));
+        return sendJson(200, { sessions: saved });
+      }
+      const command = url.pathname.match(/^\/v1\/sessions\/([^/]+)\/commands$/);
+      if (req.method === "POST" && command) {
+        const body = await readBody(req);
+        body.sessionId = decodeURIComponent(command[1]);
+        await new Promise((resolve, reject) => {
+          const session = state.sessions.find((item) => item.id === body.sessionId);
+          if (!session) return reject(new Error("会话不存在"));
+          session.commands ||= [];
+          session.commands.push({ id: crypto.randomUUID(), name: String(body.name || "未命名"), text: String(body.text || "") });
+          store.save(dataFile, state);
+          send("state", state);
+          resolve();
+        });
+        return sendJson(200, { ok: true });
+      }
+      if (req.method === "POST" && url.pathname === "/v1/quick-commands") {
+        const body = await readBody(req);
+        state.quickCommands.push({ id: crypto.randomUUID(), name: String(body.name || "未命名"), text: String(body.text || "") });
+        store.save(dataFile, state);
+        send("state", state);
+        return sendJson(200, { ok: true });
+      }
+      const connectPath = url.pathname.match(/^\/v1\/sessions\/([^/]+)\/connect$/);
+      if (req.method === "POST" && connectPath) {
+        await connect(decodeURIComponent(connectPath[1]), 120, 32);
+        return sendJson(200, { ok: true });
+      }
+      sendJson(404, { error: "not found" });
+    } catch (err) {
+      sendJson(400, { error: err.message || String(err) });
+    }
+  });
+  server.listen(0, "127.0.0.1", () => {
+    const port = server.address().port;
+    fs.writeFileSync(apiFile, JSON.stringify({ url: "http://127.0.0.1:" + port, token, docs: "API.md" }, null, 2));
+  });
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1100,
+    height: 720,
+    minWidth: 860,
+    minHeight: 520,
+    backgroundColor: "#1e1e1e",
+    title: "dockterm",
+    icon: nativeImage.createFromPath(path.join(__dirname, "..", "build", "dockterm.png")),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+}
+
+process.on("uncaughtException", (err) => {
+  try {
+    fs.appendFileSync(path.join(path.dirname(process.execPath), "dockterm-error.log"), String(err && err.stack || err) + "\n");
+  } catch { /* no log location */ }
+});
+
+app.setName("dockterm");
+app.setAppUserModelId("dockterm.terminal");
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(null);
+  const dir = app.getPath("userData");
+  fs.mkdirSync(dir, { recursive: true });
+  dataFile = path.join(dir, "sessions.json");
+  vaultFile = path.join(dir, "vault.json");
+  state = store.load(dataFile);
+  startHost();
+  startApi();
+  createWindow();
+});
+
+app.on("before-quit", () => {
+  quitting = true;
+  if (host) host.kill();
+});
+
+ipcMain.handle("get-state", () => state);
+
+ipcMain.handle("save-session", async (_e, input) => {
+  await upsertSession(input);
+  return state;
+});
+
+ipcMain.handle("delete-session", async (_e, id) => {
+  const session = state.sessions.find((item) => item.id === id);
+  if (terms.has(id)) hostSend({ op: "kill", id });
+  if (session) {
+    await remember("login", session, "");
+    await remember("sudo", session, "");
+  }
+  state.sessions = state.sessions.filter((item) => item.id !== id);
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("save-folder", (_e, input) => {
+  const name = String(input.name || "").trim();
+  if (!name) throw new Error("分组名称不能为空");
+  if (input.id) {
+    const folder = state.folders.find((item) => item.id === input.id);
+    if (folder) folder.name = name;
+  } else state.folders.push({ id: crypto.randomUUID(), name });
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("delete-folder", (_e, id) => {
+  state.folders = state.folders.filter((item) => item.id !== id);
+  for (const session of state.sessions) if (session.folderId === id) session.folderId = "";
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("save-quick", (_e, input) => {
+  const id = input.id || crypto.randomUUID();
+  const quick = {
+    id,
+    name: String(input.name || "").trim() || "未命名",
+    text: String(input.text || ""),
+  };
+  const prev = state.quickCommands.find((item) => item.id === id);
+  if (prev) Object.assign(prev, quick);
+  else state.quickCommands.push(quick);
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("save-session-command", (_e, input) => {
+  const session = state.sessions.find((item) => item.id === input.sessionId);
+  if (!session) throw new Error("会话不存在");
+  session.commands ||= [];
+  const command = {
+    id: input.id || crypto.randomUUID(),
+    name: String(input.name || "").trim() || "未命名",
+    text: String(input.text || ""),
+  };
+  const prev = session.commands.find((item) => item.id === command.id);
+  if (prev) Object.assign(prev, command);
+  else session.commands.push(command);
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("delete-session-command", (_e, { sessionId, id }) => {
+  const session = state.sessions.find((item) => item.id === sessionId);
+  if (session) session.commands = (session.commands || []).filter((item) => item.id !== id);
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("delete-quick", (_e, id) => {
+  state.quickCommands = state.quickCommands.filter((item) => item.id !== id);
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("save-settings", (_e, settings) => {
+  state.settings = {
+    ...state.settings,
+    fontFamily: String(settings.fontFamily || state.settings.fontFamily),
+    fontSize: Math.min(28, Math.max(10, Number(settings.fontSize) || 14)),
+    theme: ["dark", "light", "green"].includes(settings.theme) ? settings.theme : "dark",
+    downloadDir: settings.downloadDir ? String(settings.downloadDir) : state.settings.downloadDir,
+  };
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("connect", (_e, { id, cols, rows }) => connect(id, cols, rows));
+ipcMain.handle("disconnect", (_e, id) => { if (terms.has(id)) hostSend({ op: "kill", id }); });
+ipcMain.handle("resize", (_e, { id, cols, rows }) => { if (terms.has(id)) hostSend({ op: "resize", id, cols, rows }); });
+
+ipcMain.handle("write", async (_e, { id, text }) => {
+  const term = terms.get(id);
+  if (!term) return;
+  const session = state.sessions.find((item) => item.id === id);
+  if (term.capture && session) {
+    const next = consumeTypedSecret(term.capture, text);
+    term.capture.buf = next.buf;
+    if (next.done) {
+      const kind = term.capture.kind;
+      term.capture = null;
+      if (!next.abort && next.secret) {
+        await remember(kind, session, next.secret);
+        if (kind === "sudo" && session.sudoSame) {
+          session.sudoSame = false;
+          store.save(dataFile, state);
+          send("state", state);
+        }
+        status(id, "已记住 " + session.host + " 的" + (kind === "sudo" ? " sudo " : "登录") + "密码");
+      }
+    }
+  }
+  writePty(id, text);
+});
+
+ipcMain.handle("hotkey", async (_e, id) => {
+  const session = state.sessions.find((item) => item.id === id);
+  if (!session) return;
+  if (!terms.has(id)) {
+    await connect(id, 80, 24);
+    const opened = terms.get(id);
+    if (opened) opened.arm = true;
+    return;
+  }
+  const term = terms.get(id);
+  const kind = term.fill.currentKind();
+  if (kind !== "login" && kind !== "sudo") {
+    status(id, "当前没有密码提示，不会把密码打进命令行");
+    return;
+  }
+  const secret = await secretFor(session, kind);
+  if (!secret) {
+    term.capture = { kind, buf: "" };
+    status(id, "还没有记住密码");
+    return;
+  }
+  term.fill.markSent(kind);
+  term.capture = null;
+  writePty(id, secret + "\r");
+  status(id, kind === "sudo" ? "已按快捷键填入 sudo 密码" : "已按快捷键填入登录密码");
+});
+
+ipcMain.handle("quick", (_e, { id, quickId, sessionCommand }) => {
+  const session = state.sessions.find((item) => item.id === id);
+  const quick = sessionCommand
+    ? (session?.commands || []).find((item) => item.id === quickId)
+    : state.quickCommands.find((item) => item.id === quickId);
+  if (!quick || !terms.has(id)) return;
+  writePty(id, quick.text.replace(/\n/g, "\r"));
+});
+
+ipcMain.handle("upload", (_e, id) => {
+  if (!terms.has(id)) throw new Error("还没连接");
+  writePty(id, "rz\r");
+  status(id, "已发送 rz，等待远端进入接收");
+});
+
+ipcMain.handle("upload-paths", (_e, { id, paths }) => {
+  const term = terms.get(id);
+  if (!term) throw new Error("还没连接");
+  const files = (paths || []).filter((file) => fs.existsSync(file) && fs.statSync(file).isFile());
+  if (!files.length) throw new Error("没有可上传的文件");
+  term.queuedUploads = files;
+  writePty(id, "rz\r");
+  status(id, "准备上传 " + files.length + " 个文件");
+  setTimeout(() => {
+    if (term.queuedUploads && term.queuedUploads.length) {
+      term.queuedUploads = [];
+      status(id, "远端没有进入 rz 接收，先安装 lrzsz");
+    }
+  }, 5000);
+});
+
+ipcMain.handle("download", (_e, { id, remotePath }) => {
+  if (!terms.has(id)) throw new Error("还没连接");
+  const remote = String(remotePath || "").trim();
+  if (!remote) throw new Error("需要远端路径");
+  writePty(id, "sz " + shQuote(remote) + "\r");
+  status(id, "已发送 sz");
+});
+
+ipcMain.handle("choose-dir", async () => {
+  const picked = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
+  if (picked.canceled || !picked.filePaths[0]) return "";
+  state.settings.downloadDir = picked.filePaths[0];
+  store.save(dataFile, state);
+  send("state", state);
+  return state.settings.downloadDir;
+});
+
+ipcMain.handle("export-json", async () => {
+  const picked = await dialog.showSaveDialog(win, { defaultPath: "dockterm-sessions.json", filters: [{ name: "JSON", extensions: ["json"] }] });
+  if (picked.canceled || !picked.filePath) return;
+  const copy = JSON.parse(JSON.stringify(state));
+  copy.note = "不含密码";
+  fs.writeFileSync(picked.filePath, JSON.stringify(copy, null, 2));
+});
+
+ipcMain.handle("import-json", async () => {
+  const picked = await dialog.showOpenDialog(win, { properties: ["openFile"], filters: [{ name: "JSON", extensions: ["json"] }] });
+  if (picked.canceled || !picked.filePaths[0]) return state;
+  const incoming = store.load(picked.filePaths[0]);
+  state.folders = incoming.folders;
+  state.sessions = incoming.sessions;
+  state.quickCommands = incoming.quickCommands;
+  state.settings = incoming.settings;
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("copy", (_e, text) => clipboard.writeText(String(text || "")));
+ipcMain.handle("paste", () => clipboard.readText());

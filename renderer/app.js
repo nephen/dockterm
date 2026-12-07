@@ -1,0 +1,402 @@
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
+
+const themes = {
+  dark: { background: "#1e1e1e", foreground: "#d4d4d4", cursor: "#aeafad", selectionBackground: "#264f78" },
+  light: { background: "#ffffff", foreground: "#1e1e1e", cursor: "#333333", selectionBackground: "#add6ff" },
+  green: { background: "#0c1a0c", foreground: "#b6f5b6", cursor: "#b6f5b6", selectionBackground: "#245c24" },
+};
+
+const $ = (id) => document.getElementById(id);
+let state = { folders: [], sessions: [], quickCommands: [], settings: {} };
+const tabs = new Map();
+const brokenLine = new Set();
+let active = "";
+
+function tabNeedsBreak(id) {
+  const tab = tabs.get(id);
+  if (!tab) return false;
+  const row = tab.term.buffer.active.getLine(tab.term.buffer.active.cursorY + tab.term.buffer.active.baseY);
+  return row && /\*B0{4,}/.test(row.translateToString(true));
+}
+
+function esc(text) {
+  return String(text ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+}
+function labelOf(session) {
+  return session.name || session.host;
+}
+function matchHotkey(event, spec) {
+  if (!spec || event.repeat) return false;
+  const parts = spec.split("+");
+  const key = parts.pop();
+  const want = { ctrl: parts.includes("Ctrl"), alt: parts.includes("Alt"), shift: parts.includes("Shift") };
+  if (event.ctrlKey !== want.ctrl || event.altKey !== want.alt || event.shiftKey !== want.shift) return false;
+  return event.key.toLowerCase() === key.toLowerCase();
+}
+function toast(error) {
+  $("status").textContent = error && error.message ? error.message : String(error);
+}
+
+function renderSessions() {
+  const q = $("filter").value.trim().toLowerCase();
+  const groups = new Map([["", []]]);
+  for (const folder of state.folders) groups.set(folder.id, []);
+  for (const session of state.sessions) {
+    const blob = [session.name, session.host, session.username, session.note].join(" ").toLowerCase();
+    if (q && !blob.includes(q)) continue;
+    const key = groups.has(session.folderId) ? session.folderId : "";
+    groups.get(key).push(session);
+  }
+  const root = $("sessions");
+  root.innerHTML = "";
+  const paint = (name, list) => {
+    if (name) {
+      const head = document.createElement("div");
+      head.className = "folder";
+      head.textContent = name;
+      root.append(head);
+    }
+    for (const session of list) {
+      const row = document.createElement("div");
+      row.className = "session" + (session.id === active ? " active" : "");
+      const title = document.createElement("div");
+      title.textContent = labelOf(session);
+      const meta = document.createElement("small");
+      meta.textContent = (session.username ? session.username + "@" : "") + session.host + ":" + session.port;
+      row.append(title, meta);
+      row.ondblclick = () => openTab(session.id);
+      row.oncontextmenu = (event) => sessionMenu(event, session);
+      root.append(row);
+    }
+  };
+  paint("", groups.get(""));
+  for (const folder of state.folders) paint(folder.name, groups.get(folder.id));
+}
+
+function renderTabs() {
+  const root = $("tabs");
+  root.innerHTML = "";
+  for (const [id, tab] of tabs) {
+    const button = document.createElement("button");
+    button.className = "tab" + (id === active ? " active" : "");
+    button.textContent = labelOf(tab.session);
+    button.onclick = () => showTab(id);
+    root.append(button);
+  }
+}
+
+function applyTheme() {
+  document.body.classList.toggle("light", state.settings.theme === "light");
+  document.body.classList.toggle("green", state.settings.theme === "green");
+  for (const tab of tabs.values()) {
+    tab.term.options.fontFamily = state.settings.fontFamily;
+    tab.term.options.fontSize = state.settings.fontSize;
+    tab.term.options.theme = themes[state.settings.theme] || themes.dark;
+    tab.fit.fit();
+  }
+}
+
+function openTab(id) {
+  const session = state.sessions.find((item) => item.id === id);
+  if (!session) return;
+  if (!tabs.has(id)) {
+    const pane = document.createElement("div");
+    pane.className = "pane";
+    const host = document.createElement("div");
+    host.className = "term";
+    pane.append(host);
+    $("stage").append(pane);
+    const term = new Terminal({
+      cursorBlink: true,
+      fontFamily: state.settings.fontFamily,
+      fontSize: state.settings.fontSize || 14,
+      theme: themes[state.settings.theme] || themes.dark,
+      scrollback: 5000,
+    });
+    const fit = new FitAddon();
+    const search = new SearchAddon();
+    term.loadAddon(fit);
+    term.loadAddon(search);
+    term.open(host);
+    fit.fit();
+    term.onData((text) => {
+      if (text === "\r" && tabNeedsBreak(id)) term.write("\r\n");
+      xs.write(id, text).catch(toast);
+    });
+    term.onResize(({ cols, rows }) => xs.resize(id, cols, rows).catch(() => {}));
+    const copySelection = () => {
+      const text = term.getSelection();
+      if (!text) return;
+      xs.copy(text).then(() => { $("status").textContent = "已复制 " + text.length + " 个字符"; }).catch(() => {});
+    };
+    host.addEventListener("mouseup", () => setTimeout(copySelection, 0));
+    host.addEventListener("dblclick", () => setTimeout(copySelection, 0));
+    host.addEventListener("dragover", (event) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }, true);
+    host.addEventListener("drop", (event) => {
+      event.preventDefault();
+      const paths = [...event.dataTransfer.files].map((file) => {
+        try { return xs.pathForFile(file); } catch { return file.path; }
+      }).filter(Boolean);
+      if (paths.length) xs.uploadPaths(id, paths).catch(toast);
+    }, true);
+    host.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      xs.paste().then((text) => { if (text) xs.write(id, text); }).catch(toast);
+    });
+    tabs.set(id, { session, pane, term, fit, search });
+    xs.connect(id, term.cols, term.rows).catch(toast);
+  }
+  showTab(id);
+}
+
+function showTab(id) {
+  active = id;
+  for (const [key, tab] of tabs) {
+    tab.pane.classList.toggle("active", key === id);
+    if (key === id) requestAnimationFrame(() => tab.fit.fit());
+  }
+  renderTabs();
+  renderSessions();
+  renderQuick();
+}
+
+function closeTab(id) {
+  const tab = tabs.get(id);
+  if (!tab) return;
+  xs.disconnect(id).catch(() => {});
+  tab.term.dispose();
+  tab.pane.remove();
+  tabs.delete(id);
+  if (active === id) active = [...tabs.keys()].pop() || "";
+  showTab(active);
+}
+
+function current() {
+  return tabs.get(active);
+}
+
+function fields(items, values = {}) {
+  return items.map((item) => {
+    if (item.type === "check") {
+      return `<label class="check"><input name="${item.key}" type="checkbox" ${values[item.key] !== false ? "checked" : ""}> ${esc(item.label)}</label>`;
+    }
+    if (item.type === "select") {
+      const options = item.options.map((opt) => `<option value="${esc(opt.value)}" ${values[item.key] === opt.value ? "selected" : ""}>${esc(opt.label)}</option>`).join("");
+      return `<label>${esc(item.label)}<select name="${item.key}">${options}</select></label>`;
+    }
+    if (item.key === "text") {
+      return `<label>${esc(item.label)}<textarea name="${item.key}" rows="4">${esc(values[item.key] ?? "")}</textarea></label>`;
+    }
+    const type = item.secret ? "password" : "text";
+    return `<label>${esc(item.label)}<input name="${item.key}" type="${type}" value="${esc(values[item.key] ?? item.value ?? "")}" ${item.hotkey ? "data-hotkey" : ""}></label>`;
+  }).join("");
+}
+
+function ask(title, body, values) {
+  const modal = $("modal");
+  const form = $("modal-form");
+  form.innerHTML = `<h3>${esc(title)}</h3>${typeof body === "string" ? body : fields(body, values)}
+    <div class="actions"><button value="cancel" type="button" id="modal-cancel">取消</button><button value="default">保存</button></div>`;
+  const hotkey = form.querySelector("[data-hotkey]");
+  if (hotkey) hotkey.addEventListener("keydown", (event) => {
+    event.preventDefault();
+    if (["Control", "Alt", "Shift"].includes(event.key)) return;
+    const mods = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift"].filter(Boolean);
+    hotkey.value = [...mods, event.key.length === 1 ? event.key.toUpperCase() : event.key].join("+");
+  });
+  modal.showModal();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+    form.onsubmit = () => {
+      const data = {};
+      for (const el of form.elements) {
+        if (!el.name) continue;
+        data[el.name] = el.type === "checkbox" ? el.checked : el.value;
+      }
+      finish(data);
+    };
+    modal.addEventListener("close", () => finish(null), { once: true });
+    $("modal-cancel").onclick = () => modal.close();
+  });
+}
+
+function sessionFields() {
+  return [
+    { key: "name", label: "名称" },
+    { key: "folderId", label: "分组", type: "select", options: [{ value: "", label: "（无）" }, ...state.folders.map((f) => ({ value: f.id, label: f.name }))] },
+    { key: "host", label: "主机 / IP" },
+    { key: "port", label: "端口", value: "22" },
+    { key: "username", label: "用户名（留空为 root）" },
+    { key: "password", label: "登录密码（留空走免密登录）", secret: true },
+    { key: "sudoSame", label: "sudo 使用同一密码", type: "check" },
+    { key: "sudoPassword", label: "单独的 sudo 密码", secret: true },
+    { key: "autoFillLogin", label: "出现登录提示时自动填入", type: "check" },
+    { key: "autoFillSudo", label: "出现 sudo 提示时自动填入", type: "check" },
+    { key: "note", label: "备注" },
+  ];
+}
+
+async function editSession(session) {
+  const data = await ask(session ? "编辑会话" : "新建会话", sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true });
+  if (!data) return;
+  if (session) data.id = session.id;
+  xs.saveSession(data).catch(toast);
+}
+
+function sessionMenu(event, session) {
+  event.preventDefault();
+  document.querySelector("menu.ctx")?.remove();
+  const menu = document.createElement("menu");
+  menu.className = "ctx";
+  menu.style.left = event.clientX + "px";
+  menu.style.top = event.clientY + "px";
+  for (const [text, run] of [["连接", () => openTab(session.id)], ["编辑", () => editSession(session)], ["删除", () => xs.deleteSession(session.id).catch(toast)]]) {
+    const button = document.createElement("button");
+    button.textContent = text;
+    button.onclick = () => { menu.remove(); run(); };
+    menu.append(button);
+  }
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
+}
+
+function commandRow(quick, run, menuItems) {
+  const row = document.createElement("div");
+  row.className = "quick";
+  row.title = quick.text;
+  const title = document.createElement("div");
+  title.textContent = quick.name;
+  const meta = document.createElement("small");
+  meta.textContent = quick.text;
+  row.append(title, meta);
+  row.ondblclick = run;
+  row.oncontextmenu = (event) => {
+    event.preventDefault();
+    document.querySelector("menu.ctx")?.remove();
+    const menu = document.createElement("menu");
+    menu.className = "ctx";
+    menu.style.left = event.clientX + "px";
+    menu.style.top = event.clientY + "px";
+    for (const [text, action] of menuItems) {
+      const button = document.createElement("button");
+      button.textContent = text;
+      button.onclick = () => { menu.remove(); action(); };
+      menu.append(button);
+    }
+    document.body.append(menu);
+    setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
+  };
+  return row;
+}
+
+function renderQuick() {
+  const session = state.sessions.find((item) => item.id === active);
+  const sessionRoot = $("session-quick-list");
+  sessionRoot.innerHTML = "";
+  for (const quick of session?.commands || []) {
+    sessionRoot.append(commandRow(quick, () => {
+      if (!active) return;
+      xs.quick(active, quick.id, true).catch(toast);
+    }, [["编辑", () => editSessionCommand(session, quick)], ["删除", () => xs.deleteSessionCommand(session.id, quick.id).catch(toast)]]));
+  }
+  const root = $("quick-list");
+  root.innerHTML = "";
+  for (const quick of state.quickCommands) {
+    root.append(commandRow(quick, () => {
+      if (!active) return toast(new Error("先打开一个会话"));
+      xs.quick(active, quick.id).catch(toast);
+    }, [["编辑", () => editQuick(quick)], ["删除", () => xs.deleteQuick(quick.id).catch(toast)]]));
+  }
+}
+
+async function editSessionCommand(session, command) {
+  const data = await ask(command ? "编辑本会话命令" : "新建本会话命令", [
+    { key: "name", label: "名称" },
+    { key: "text", label: "命令，一行一条，只发给这个会话" },
+  ], command || { text: "" });
+  if (!data) return;
+  data.sessionId = session.id;
+  if (command) data.id = command.id;
+  xs.saveSessionCommand(data).catch(toast);
+}
+
+async function editQuick(quick) {
+  const data = await ask(quick ? "编辑快速命令" : "新建快速命令", [
+    { key: "name", label: "名称" },
+    { key: "text", label: "命令，一行一条，双击后按顺序发送" },
+  ], quick || { text: "" });
+  if (!data) return;
+  if (quick) data.id = quick.id;
+  xs.saveQuick(data).catch(toast);
+}
+
+$("add-session").onclick = () => editSession(null);
+$("add-folder").onclick = async () => {
+  const data = await ask("新建分组", [{ key: "name", label: "名称" }]);
+  if (data) xs.saveFolder(data).catch(toast);
+};
+$("filter").oninput = renderSessions;
+$("upload").onclick = () => active && xs.upload(active).catch(toast);
+$("download").onclick = async () => {
+  if (!active) return;
+  const data = await ask("下载远端文件", [{ key: "remotePath", label: "远端路径" }]);
+  if (data?.remotePath) xs.download(active, data.remotePath).catch(toast);
+};
+$("reconnect").onclick = () => {
+  const tab = current();
+  if (!tab) return;
+  xs.disconnect(active).catch(() => {});
+  setTimeout(() => xs.connect(active, tab.term.cols, tab.term.rows).catch(toast), 200);
+};
+$("disconnect").onclick = () => active && closeTab(active);
+$("find").onclick = () => { $("searchbar").hidden = false; $("search-input").focus(); };
+$("searchbar").onsubmit = (event) => { event.preventDefault(); current()?.search.findNext($("search-input").value); };
+$("search-prev").onclick = () => current()?.search.findPrevious($("search-input").value);
+$("quick").onclick = () => $("quickbar").classList.toggle("hidden");
+$("quick-add").onclick = () => editQuick(null);
+$("session-command-add").onclick = () => {
+  const session = state.sessions.find((item) => item.id === active);
+  if (!session) return toast(new Error("先打开一个会话"));
+  editSessionCommand(session, null);
+};
+$("settings").onclick = async () => {
+  const data = await ask("设置", [
+    { key: "fontFamily", label: "字体" },
+    { key: "fontSize", label: "字号" },
+    { key: "theme", label: "配色", type: "select", options: [{ value: "dark", label: "深色" }, { value: "light", label: "浅色" }, { value: "green", label: "绿色" }] },
+    { key: "downloadDir", label: "ZMODEM 下载目录（可留空使用系统下载目录）" },
+  ], state.settings);
+  if (data) xs.saveSettings(data).catch(toast);
+};
+
+document.addEventListener("keydown", (event) => {
+  if (event.target.closest("input, textarea, select, dialog")) return;
+  if (event.ctrlKey && event.key === "Tab") {
+    const ids = [...tabs.keys()];
+    const next = ids[(ids.indexOf(active) + (event.shiftKey ? -1 : 1) + ids.length) % ids.length];
+    if (next) showTab(next);
+  }
+});
+
+window.addEventListener("resize", () => current()?.fit.fit());
+xs.onState((next) => {
+  state = next;
+  for (const tab of tabs.values()) {
+    const fresh = state.sessions.find((item) => item.id === tab.session.id);
+    if (fresh) tab.session = fresh;
+  }
+  applyTheme();
+  renderSessions();
+  renderTabs();
+  renderQuick();
+});
+xs.onData(({ id, data }) => {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data.data || data);
+  tabs.get(id)?.term.write(bytes);
+});
+xs.onExit(({ id }) => tabs.get(id)?.term.writeln("\r\n[已断开]"));
+xs.onStatus(({ text }) => { $("status").textContent = text; });
+xs.getState().then((next) => { state = next; applyTheme(); renderSessions(); renderQuick(); }).catch(toast);
