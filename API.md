@@ -19,7 +19,7 @@ Content-Type: application/json
 
 `POST /v1/sessions`
 
-同一 `host + port + username` 已存在时更新，否则新建。用户名留空保存为 `root`。密码留空表示免密登录。
+同一 `host + port + username` 已存在时更新，否则新建。用户名留空保存为 `root`。密码留空就是不预填：能用密钥直连就连，要密码的话 dockterm 在终端里等你输一次并记住。
 
 ```json
 {

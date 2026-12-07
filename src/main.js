@@ -61,9 +61,10 @@ function shQuote(text) {
   return "'" + String(text).replace(/'/g, `'\\''`) + "'";
 }
 
-function sshCommand(session, usePassword) {
+function sshCommand(session) {
   const user = session.username || "root";
-  const args = [SSH, "-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", usePassword ? "NumberOfPasswordPrompts=3" : "BatchMode=yes", "-p", String(session.port), user + "@" + session.host];
+  // 不用 BatchMode：没存密码的会话也要能当场输一次（dockterm 会识别提示并记住）
+  const args = [SSH, "-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", "NumberOfPasswordPrompts=3", "-p", String(session.port), user + "@" + session.host];
   return args.map(quoteWin).join(" ");
 }
 
@@ -371,7 +372,7 @@ async function connect(id, cols, rows) {
     op: "spawn",
     id,
     gen: term.gen,
-    command: sshCommand(session, Boolean(secret)),
+    command: sshCommand(session),
     cwd: app.getPath("home"),
     cols: cols || 80,
     rows: rows || 24,
