@@ -98,6 +98,28 @@ function applyTheme() {
   }
 }
 
+const ZOOM_MIN = 10;
+const ZOOM_MAX = 28;
+const ZOOM_DEFAULT = 14;
+let zoomSave = null;
+
+// 字号是全局设置（存 settings.fontSize），缩放后防抖一下再落盘，避免一滚就写十几次
+function setZoom(size) {
+  const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(size)));
+  state.settings.fontSize = next;
+  for (const tab of tabs.values()) {
+    tab.term.options.fontSize = next;
+    tab.fit.fit();
+  }
+  $("status").textContent = "字号 " + next + " px";
+  clearTimeout(zoomSave);
+  zoomSave = setTimeout(() => xs.saveSettings({ ...state.settings }).catch(toast), 300);
+}
+
+function zoomBy(delta) {
+  setZoom((Number(state.settings.fontSize) || ZOOM_DEFAULT) + delta);
+}
+
 function openTab(id) {
   const session = state.sessions.find((item) => item.id === id);
   if (!session) return;
@@ -431,6 +453,30 @@ xs.onUpdateProgress(({ phase, got, total }) => {
     ? "校验并解压中…"
     : `下载中 ${Math.floor((got / (total || 1)) * 100)}%  ${mb(got)}/${mb(total)}`;
 });
+
+document.addEventListener("wheel", (event) => {
+  if (!event.ctrlKey) return;
+  event.preventDefault();
+  zoomBy(event.deltaY < 0 ? 1 : -1);
+}, { capture: true, passive: false });
+
+// capture 阶段先接住，不让 Ctrl+-/=/0 落到 xterm 的隐藏 textarea 里变成控制字符发给远端
+document.addEventListener("keydown", (event) => {
+  if (!event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === "+" || event.key === "=") {
+    event.preventDefault();
+    event.stopPropagation();
+    zoomBy(1);
+  } else if (event.key === "-" || event.key === "_") {
+    event.preventDefault();
+    event.stopPropagation();
+    zoomBy(-1);
+  } else if (event.key === "0") {
+    event.preventDefault();
+    event.stopPropagation();
+    setZoom(ZOOM_DEFAULT);
+  }
+}, true);
 
 document.addEventListener("keydown", (event) => {
   if (event.target.closest("input, textarea, select, dialog")) return;

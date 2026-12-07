@@ -34,6 +34,7 @@ npm run pack
 - 会话快捷键只在当前画面是密码提示时填入，避免把密码打进 shell。
 - 右侧快速命令对所有会话共用。双击一条，就按顺序发到当前窗口；一行一条命令。右键可编辑或删除。
 - 上传发 `rz`，下载填远端路径后发 `sz`。远端要有 `lrzsz`。收到的文件进设置里的下载目录。
+- 终端字号：`Ctrl` + 鼠标滚轮，或 `Ctrl` + `=` / `-`，`Ctrl` + `0` 回到 14px。范围 10–28px，全局生效并写回设置（与设置里的「字号」同一个值）；普通滚轮仍然只滚回滚历史，不会误触缩放。
 
 ## 目录
 
@@ -46,7 +47,7 @@ src/            Electron 主进程
   zmodem-feed.js  ZMODEM 收发
   updater.js      检查 GitHub Release、下载校验 sha256、生成换文件脚本
 renderer/       界面（xterm.js）；app.js 是源码，bundle.js 是构建产物
-src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 会走真实 GitHub Release）
+src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 会走真实 GitHub Release；`size-check.js` 看子进程能不能读到终端尺寸；`zmodem-bytes-check.js` 对比管道与 ConPTY 的字节保真）
 ```
 
 ## 自动更新
