@@ -138,27 +138,20 @@ function batPath(text) {
 }
 
 // 绿色版 exe 会锁住自己的文件，只能由外部脚本等进程退出后再覆盖。
+// 不用 tasklist：无控制台的 detached 子进程里它会直接卡住；改用 PowerShell 查进程。
 function applyScript(staging, target, pid) {
   const num = Number(pid);
   if (!Number.isInteger(num) || num <= 0) throw new Error("无效的进程号");
   // 用 Windows 分隔符拼，path.join 在非 Windows 上会用 /
   const exe = String(target).replace(/[\\/]+$/, "") + "\\dockterm.exe";
+  const PS = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+  const wait = `for($i=0;$i -lt 120;$i++){ if (-not (Get-Process -Id ${num} -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }`;
   return [
     "@echo off",
-    "setlocal",
-    "set tries=0",
-    ":wait",
-    `tasklist /FI "PID eq ${num}" | findstr /I /C:"${num}" >nul`,
-    "if errorlevel 1 goto run",
-    "set /a tries+=1",
-    "if %tries% geq 60 goto run",
-    "ping -n 2 127.0.0.1 >nul",
-    "goto wait",
-    ":run",
+    `"${PS}" -NoProfile -NonInteractive -Command "${wait}"`,
     `robocopy ${batPath(staging)} ${batPath(target)} /E /NFL /NDL /NJH /NJS /R:3 /W:2`,
     `if exist ${batPath(exe)} start "" ${batPath(exe)}`,
     `del "%~f0" >nul 2>&1`,
-    "exit /b 0",
     "",
   ].join("\r\n");
 }

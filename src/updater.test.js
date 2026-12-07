@@ -51,7 +51,8 @@ const script = updater.applyScript("C:\\temp\\dockterm-update\\app", "D:\\dockte
 assert.ok(script.includes("@echo off"), "batch header");
 assert.ok(script.includes("robocopy \"C:\\temp\\dockterm-update\\app\" \"D:\\dockterm\""), script.split("\r\n")[12]);
 assert.ok(script.includes("\"D:\\dockterm\\dockterm.exe\""), "relaunch path keeps single backslashes");
-assert.ok(script.includes("PID eq 4321"), "waits for the running pid");
+assert.ok(script.includes("Get-Process -Id 4321"), "用 PowerShell 等旧进程退出");
+assert.ok(!script.includes("tasklist"), "tasklist 在无控制台子进程里会卡住");
 assert.ok(script.includes("\r\n"), "bat needs CRLF");
 assert.throws(() => updater.applyScript("C:\\a", "C:\\b", "x"), /进程号/);
 assert.throws(() => updater.applyScript("C:\\a", "C:\\b", 0), /进程号/);
