@@ -16,13 +16,13 @@ start.bat
 
 依赖 Windows 自带组件：`C:\Windows\System32\OpenSSH\ssh.exe`、PowerShell（DPAPI）、Node.js（`D:\nodejs\node.exe` 或 `C:\Program Files\nodejs\node.exe`，或用 `DOCKTERM_NODE` 指定）。
 
-## 打包成免安装的 exe
+## 本地安装（改完代码就跑这个）
 
 ```bat
-node pack.js
+npm run pack
 ```
 
-产出 `release\dockterm.exe`（绿色版，把 Electron 运行时和应用文件复制成一层目录）。
+先 esbuild 打包前端，再刷新 `release\dockterm.exe` 那份绿色版：平时只重拷应用文件（秒级），exe 路径不变，快捷方式不用改。`--full` 连 Electron 运行时一起重拷（改了依赖时用），`--zip` 才产出发布包。打包前先关掉正在运行的 dockterm（koffi 的 `.node` 被内存映射，覆盖会失败），脚本会直接提醒你。
 
 ## 数据在哪
 
@@ -64,17 +64,12 @@ src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 会�
 ## 发布新版本
 
 ```bat
-node pack.js
-```
-
-产出 `release\dockterm.exe` 和 GitHub Release 资产 `dist\dockterm-win-x64.zip`（两者都在 .gitignore 里）。然后把 `package.json` 的 `version` 升到比上一个 tag 高的号，提交打 tag，上传资产：
-
-```bat
+node pack.js --full --zip
 git commit -am "release 0.2.0" && git tag v0.2.0 && git push origin main v0.2.0
 gh release create v0.2.0 dist\dockterm-win-x64.zip --generate-notes
 ```
 
-已经装了旧版的用户下次启动就会被提醒。仓库地址可用环境变量 `DOCKTERM_REPO` 改（fork 时用）。
+`dist\dockterm-win-x64.zip` 就是「检查更新」下载的包（`release/` 和 `dist/` 都在 .gitignore 里）。版本号要比上一个 tag 高，已经装了旧版的用户下次启动就会被提醒。仓库地址可用环境变量 `DOCKTERM_REPO` 改（fork 时用）。
 
 ## 测试
 

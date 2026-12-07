@@ -6,14 +6,27 @@ const root = __dirname;
 const dist = path.join(root, "node_modules", "electron", "dist");
 const out = path.join(root, "release");
 const appDir = path.join(out, "resources", "app");
+const PS = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 function copy(src, dest) {
   fs.cpSync(src, dest, { recursive: true, force: true });
 }
 
-fs.rmSync(out, { recursive: true, force: true });
-copy(dist, out);
-fs.renameSync(path.join(out, "electron.exe"), path.join(out, "dockterm.exe"));
+// 正在运行时 koffi 的 .node 被内存映射，覆盖会失败
+const running = execFileSync("C:\\Windows\\System32\\tasklist.exe", ["/NH", "/FI", "IMAGENAME eq dockterm.exe"], { encoding: "utf8" });
+if (/dockterm\.exe/i.test(running)) {
+  console.error("dockterm 正在运行，先关掉再打包");
+  process.exit(1);
+}
+
+// 默认只刷应用文件（秒级）；带 --full 才重拷 Electron 运行时，--zip 才产出 Release 资产
+const full = process.argv.includes("--full") || !fs.existsSync(path.join(out, "dockterm.exe"));
+if (full) {
+  fs.rmSync(out, { recursive: true, force: true });
+  copy(dist, out);
+  fs.renameSync(path.join(out, "electron.exe"), path.join(out, "dockterm.exe"));
+}
+fs.rmSync(appDir, { recursive: true, force: true });
 fs.mkdirSync(appDir, { recursive: true });
 for (const name of ["package.json", "src", "renderer", "build"]) copy(path.join(root, name), path.join(appDir, name));
 copy(path.join(root, "node_modules", "koffi"), path.join(appDir, "node_modules", "koffi"));
@@ -24,12 +37,13 @@ fs.cpSync(
 );
 copy(path.join(root, "node_modules", "zmodem.js"), path.join(appDir, "node_modules", "zmodem.js"));
 copy(path.join(root, "node_modules", "crc-32"), path.join(appDir, "node_modules", "crc-32"));
-console.log(path.join(out, "dockterm.exe"));
+console.log(path.join(out, "dockterm.exe"), full ? "(完整)" : "(只更新应用文件)");
 
 // GitHub Release 资产：进「检查更新」的下载包，zip 内层就是 release 目录的内容
-const PS = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-const asset = path.join(root, "dist", "dockterm-win-x64.zip");
-fs.mkdirSync(path.dirname(asset), { recursive: true });
-fs.rmSync(asset, { force: true });
-execFileSync(PS, ["-NoProfile", "-NonInteractive", "-Command", `Compress-Archive -Path '${out}\\*' -DestinationPath '${asset}' -Force`], { stdio: "inherit" });
-console.log(asset);
+if (process.argv.includes("--zip")) {
+  const asset = path.join(root, "dist", "dockterm-win-x64.zip");
+  fs.mkdirSync(path.dirname(asset), { recursive: true });
+  fs.rmSync(asset, { force: true });
+  execFileSync(PS, ["-NoProfile", "-NonInteractive", "-Command", `Compress-Archive -Path '${out}\\*' -DestinationPath '${asset}' -Force`], { stdio: "inherit" });
+  console.log(asset);
+}
