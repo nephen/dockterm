@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, nativeImage, ipcMain, dialog, clipboard } = require("electron");
+const { app, BrowserWindow, Menu, nativeImage, ipcMain, dialog, clipboard, shell } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
@@ -6,6 +6,7 @@ const { spawn } = require("child_process");
 const http = require("http");
 const store = require("./store");
 const vault = require("./vault");
+const updater = require("./updater");
 const { FillController, consumeTypedSecret, shellPrompt } = require("./prompt");
 const { feedZmodem } = require("./zmodem-feed");
 const Zmodem = require("zmodem.js");
@@ -20,6 +21,8 @@ let host;
 let hostBuf = "";
 let quitting = false;
 let win;
+let updateInfo = null;
+let updateStaging = "";
 
 function findNode() {
   if (process.versions.electron) return process.execPath;
@@ -511,6 +514,76 @@ function startApi() {
   });
 }
 
+function updateDir() {
+  return path.join(app.getPath("temp"), "dockterm-update");
+}
+
+function psQuote(text) {
+  return "'" + String(text).replace(/'/g, "''") + "'";
+}
+
+function expandZip(zip, dest) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", `Expand-Archive -LiteralPath ${psQuote(zip)} -DestinationPath ${psQuote(dest)} -Force`],
+      { windowsHide: true });
+    let err = "";
+    child.stderr.on("data", (chunk) => { err += chunk; });
+    child.on("error", reject);
+    child.on("exit", (code) => (code ? reject(new Error("解压失败: " + err.trim().slice(0, 200))) : resolve()));
+  });
+}
+
+async function checkUpdate(manual) {
+  try {
+    updateInfo = await updater.check(app.getVersion());
+  } catch (err) {
+    updateInfo = { current: app.getVersion(), available: false, notes: "", asset: null, error: err.message || String(err), page: "https://github.com/" + updater.REPO + "/releases" };
+  }
+  updateInfo.manual = Boolean(manual);
+  return updateInfo;
+}
+
+async function downloadUpdate() {
+  const asset = updateInfo && updateInfo.asset;
+  if (!asset) throw new Error("先点检查更新");
+  const dir = updateDir();
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const zip = path.join(dir, safeName(asset.name));
+  send("update-progress", { phase: "download", got: 0, total: asset.size });
+  await updater.download(asset, zip, (got, total) => send("update-progress", { phase: "download", got, total }));
+  const appDir = path.join(dir, "app");
+  send("update-progress", { phase: "extract", got: 0, total: 0 });
+  await expandZip(zip, appDir);
+  // zip 可能多一层目录，找到真含 dockterm.exe 的那个
+  let staging = appDir;
+  if (!fs.existsSync(path.join(staging, "dockterm.exe"))) {
+    const only = fs.readdirSync(appDir, { withFileTypes: true }).filter((item) => item.isDirectory());
+    const found = only.find((item) => fs.existsSync(path.join(appDir, item.name, "dockterm.exe")));
+    if (!found) throw new Error("更新包里没找到 dockterm.exe");
+    staging = path.join(appDir, found.name);
+  }
+  updateStaging = staging;
+  return { ready: true };
+}
+
+function applyUpdate() {
+  if (path.basename(process.execPath).toLowerCase() === "electron.exe") {
+    throw new Error("当前是源码运行，更新请用 git pull");
+  }
+  if (!updateStaging || !fs.existsSync(path.join(updateStaging, "dockterm.exe"))) throw new Error("更新包还没下载好");
+  const target = path.dirname(process.execPath);
+  if (target.toLowerCase() === path.dirname(updateStaging).toLowerCase()) throw new Error("更新包位置异常");
+  const script = path.join(updateDir(), "apply-update.cmd");
+  fs.writeFileSync(script, updater.applyScript(updateStaging, target, process.pid));
+  const child = spawn("C:\\Windows\\System32\\cmd.exe", ["/c", script], { detached: true, windowsHide: true, stdio: "ignore" });
+  child.unref();
+  quitting = true;
+  app.quit();
+  return { restarting: true };
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1100,
@@ -550,6 +623,9 @@ app.whenReady().then(() => {
   startHost();
   startApi();
   createWindow();
+  if (state.settings.updateCheck !== false) {
+    setTimeout(() => checkUpdate(false).then((info) => { if (info.available) send("update", info); }).catch(() => {}), 6000);
+  }
 });
 
 app.on("before-quit", () => {
@@ -651,6 +727,7 @@ ipcMain.handle("save-settings", (_e, settings) => {
     fontSize: Math.min(28, Math.max(10, Number(settings.fontSize) || 14)),
     theme: ["dark", "light", "green"].includes(settings.theme) ? settings.theme : "dark",
     downloadDir: settings.downloadDir ? String(settings.downloadDir) : state.settings.downloadDir,
+    updateCheck: settings.updateCheck !== false,
   };
   store.save(dataFile, state);
   send("state", state);
@@ -779,6 +856,13 @@ ipcMain.handle("import-json", async () => {
   store.save(dataFile, state);
   send("state", state);
   return state;
+});
+
+ipcMain.handle("check-update", (_e, manual) => checkUpdate(manual));
+ipcMain.handle("download-update", () => downloadUpdate());
+ipcMain.handle("apply-update", () => applyUpdate());
+ipcMain.handle("open-release", () => {
+  if (updateInfo && updateInfo.page) shell.openExternal(updateInfo.page);
 });
 
 ipcMain.handle("copy", (_e, text) => clipboard.writeText(String(text || "")));

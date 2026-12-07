@@ -368,9 +368,69 @@ $("settings").onclick = async () => {
     { key: "fontSize", label: "字号" },
     { key: "theme", label: "配色", type: "select", options: [{ value: "dark", label: "深色" }, { value: "light", label: "浅色" }, { value: "green", label: "绿色" }] },
     { key: "downloadDir", label: "ZMODEM 下载目录（可留空使用系统下载目录）" },
+    { key: "updateCheck", label: "启动时自动检查更新", type: "check" },
   ], state.settings);
   if (data) xs.saveSettings(data).catch(toast);
 };
+
+function mb(bytes) {
+  return (Number(bytes) / 1048576).toFixed(0) + " MB";
+}
+
+function updateBody(info) {
+  if (info.error) return `<p>检查失败：${esc(info.error)}</p>`;
+  if (info.noRelease) return "<p>还没有发布版本。</p>";
+  if (!info.available) return `<p>当前 ${esc(info.current)} 已是最新版。</p>`;
+  const date = info.publishedAt ? " · " + esc(String(info.publishedAt).slice(0, 10)) : "";
+  return `<p>新版本 ${esc(info.version)}（当前 ${esc(info.current)}）${date}</p>`
+    + (info.notes ? `<pre class="notes">${esc(info.notes)}</pre>` : "")
+    + (info.asset ? `<p>下载 ${esc(info.asset.name)}，约 ${mb(info.asset.size)}</p>` : "<p>这个版本没有 Windows 安装包，只能去发布页看。</p>");
+}
+
+function showUpdate(info) {
+  const modal = $("modal");
+  const form = $("modal-form");
+  form.innerHTML = `<h3>${info.available ? "发现新版本 " + esc(info.version) : "检查更新"}</h3>${updateBody(info)}
+    <p class="note" id="upd-note" hidden></p>
+    <div class="actions">
+      <button type="button" id="upd-later">稍后</button>
+      <button type="button" id="upd-page">发布页</button>
+      ${info.available && info.asset ? '<button type="button" id="upd-go">下载并更新</button>' : ""}
+    </div>`;
+  modal.showModal();
+  $("upd-later").onclick = () => modal.close();
+  $("upd-page").onclick = () => xs.openRelease();
+  const go = $("upd-go");
+  if (go) go.onclick = () => runUpdate(go);
+}
+
+async function runUpdate(btn) {
+  const note = $("upd-note");
+  btn.disabled = true;
+  note.hidden = false;
+  note.textContent = "下载中…";
+  try {
+    await xs.downloadUpdate();
+    note.textContent = "已下载并校验通过。点「重启完成更新」后程序会自动替换文件并重新打开。";
+    btn.textContent = "重启完成更新";
+    btn.disabled = false;
+    btn.onclick = () => xs.applyUpdate().catch(toast);
+  } catch (err) {
+    note.textContent = err.message || String(err);
+    btn.disabled = false;
+  }
+}
+
+$("update").onclick = () => xs.checkUpdate(true).then(showUpdate).catch(toast);
+xs.onUpdate((info) => { if (info.available) showUpdate(info); });
+xs.onUpdateProgress(({ phase, got, total }) => {
+  const note = $("upd-note");
+  if (!note || $("modal").open === false) return;
+  note.hidden = false;
+  note.textContent = phase === "extract"
+    ? "校验并解压中…"
+    : `下载中 ${Math.floor((got / (total || 1)) * 100)}%  ${mb(got)}/${mb(total)}`;
+});
 
 document.addEventListener("keydown", (event) => {
   if (event.target.closest("input, textarea, select, dialog")) return;
@@ -399,4 +459,9 @@ xs.onData(({ id, data }) => {
 });
 xs.onExit(({ id }) => tabs.get(id)?.term.writeln("\r\n[已断开]"));
 xs.onStatus(({ text }) => { $("status").textContent = text; });
-xs.getState().then((next) => { state = next; applyTheme(); renderSessions(); renderQuick(); }).catch(toast);
+xs.getState().then((next) => {
+  state = next;
+  applyTheme();
+  renderSessions();
+  renderQuick();
+}).catch(toast);

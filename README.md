@@ -44,17 +44,46 @@ src/            Electron 主进程
   vault.js        DPAPI 加解密密码
   prompt.js       识别 password:/[sudo] password 提示
   zmodem-feed.js  ZMODEM 收发
+  updater.js      检查 GitHub Release、下载校验 sha256、生成换文件脚本
 renderer/       界面（xterm.js）；app.js 是源码，bundle.js 是构建产物
-src/*-check.js  在 Windows 上跑的手工自检脚本
+src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 会走真实 GitHub Release）
 ```
+
+## 自动更新
+
+顶栏「更新」按钮 → 检查 GitHub Release（`latest`）→ 有新版就弹窗，用户自己选：
+
+- **下载并更新** — 下到临时目录，按 GitHub API 给的 `sha256` digest 校验，再用 PowerShell 解压；按钮变「重启完成更新」，程序退出后由一个临时 cmd 脚本等进程结束、`robocopy` 覆盖安装目录并重新打开（绿色版 exe 会锁住自己的文件，只能这么做）。
+- **发布页** — 打开浏览器看 Release 说明。
+- **稍后** — 什么都不做。
+
+启动 6 秒后静默检查一次，有新版才提醒；设置里「启动时自动检查更新」可以关掉。只请求 `api.github.com` / `github.com` / `*.githubusercontent.com`，且强制 https；校验不过的包直接删掉。
+
+源码运行（`electron .`）时只提示不替换，请 `git pull`。
+
+## 发布新版本
+
+```bat
+node pack.js
+```
+
+产出 `release\dockterm.exe` 和 GitHub Release 资产 `dist\dockterm-win-x64.zip`（两者都在 .gitignore 里）。然后把 `package.json` 的 `version` 升到比上一个 tag 高的号，提交打 tag，上传资产：
+
+```bat
+git commit -am "release 0.2.0" && git tag v0.2.0 && git push origin main v0.2.0
+gh release create v0.2.0 dist\dockterm-win-x64.zip --generate-notes
+```
+
+已经装了旧版的用户下次启动就会被提醒。仓库地址可用环境变量 `DOCKTERM_REPO` 改（fork 时用）。
 
 ## 测试
 
 ```bat
 npm test
+node src/update-check.js
 ```
 
-纯逻辑单测（`prompt.js`、`zmodem-feed.js`），跨平台可跑。涉及 ConPTY / DPAPI / ssh 的部分用 `node src/pty-check.js`、`node src/vault-check.js` 等在 Windows 上单独验证。
+纯逻辑单测（`prompt.js`、`zmodem-feed.js`、`updater.js`），跨平台可跑。涉及 ConPTY / DPAPI / ssh 的部分用 `node src/pty-check.js`、`node src/vault-check.js` 等在 Windows 上单独验证。
 
 ## License
 

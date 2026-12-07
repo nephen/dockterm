@@ -12,6 +12,7 @@ const EMPTY = {
     fontSize: 14,
     theme: "dark",
     downloadDir: "",
+    updateCheck: true,
   },
 };
 
