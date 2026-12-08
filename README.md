@@ -14,6 +14,8 @@ start.bat
 
 `start.bat` 会先 `npm run build`（esbuild 打包 `renderer/app.js` → `renderer/bundle.js`），再起 Electron。开发时直接 `npm start` 一样。
 
+窗口默认**最大化启动**（跟 Xshell 一样）。这不是为了好看：远端 pty 尺寸只在连接时同步一次，窗口一最大化就基本不再改尺寸，也就不会碰到「拖完窗口要重连」那条限制。真要改尺寸（还原/缩放字号），点「重连」重新同步即可。
+
 依赖 Windows 自带组件：`C:\Windows\System32\OpenSSH\ssh.exe`、PowerShell（DPAPI）、Node.js（`D:\nodejs\node.exe` 或 `C:\Program Files\nodejs\node.exe`，或用 `DOCKTERM_NODE` 指定）。
 
 ## 本地安装（改完代码就跑这个）

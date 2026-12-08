@@ -625,12 +625,19 @@ function createWindow() {
     title: "dockterm",
     icon: nativeImage.createFromPath(path.join(__dirname, "..", "build", "dockterm.png")),
     autoHideMenuBar: true,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+  // 默认最大化开（跟 Xshell 一样）：窗口尺寸不再变，远端 pty 尺寸就不会过期，
+  // 不需要拖完窗口重连。先 maximize 再 show，避免先小后大的闪烁和多余一次 fit
+  win.once("ready-to-show", () => {
+    win.maximize();
+    win.show();
   });
   win.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 }
