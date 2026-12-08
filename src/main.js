@@ -12,6 +12,12 @@ const { feedZmodem } = require("./zmodem-feed");
 const Zmodem = require("zmodem.js");
 
 const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+// 本机终端：只认这三个，不开自定义命令行（本机 HTTP API 也拿不到这个能力）
+const LOCAL_SHELLS = {
+  cmd: { label: "命令提示符", command: "C:\\Windows\\System32\\cmd.exe /d" },
+  ps: { label: "PowerShell", command: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoLogo -NoProfile" },
+  wsl: { label: "WSL bash", command: "C:\\Windows\\System32\\wsl.exe" },
+};
 const terms = new Map();
 const secretCache = new Map();
 let state;
@@ -261,10 +267,12 @@ function attachZmodem(term) {
 }
 
 function consumeZmodem(term, buf) {
+  if (!term.sentry) return;
   feedZmodem(term.sentry, buf, term);
 }
 
 async function handleFill(term, text) {
+  if (term.local) return;
   const session = state.sessions.find((item) => item.id === term.id);
   if (!session) return;
   for (const action of term.fill.push(text)) {
@@ -310,7 +318,9 @@ function onHostLine(line) {
         if (!term.ready && plain && !/password|密码/i.test(plain)) {
           term.ready = true;
           const session = state.sessions.find((item) => item.id === msg.id);
-          status(msg.id, "已连接 " + (session ? (session.username || "root") + "@" + session.host : ""));
+          status(msg.id, session?.kind === "local"
+            ? "本机终端 " + ((LOCAL_SHELLS[session.shell] || {}).label || session.shell)
+            : "已连接 " + (session ? (session.username || "root") + "@" + session.host : ""));
         }
         handleFill(term, text).catch((err) => status(msg.id, err.message));
       }
@@ -363,16 +373,22 @@ async function connect(id, cols, rows) {
   if (terms.has(id)) return;
   const session = state.sessions.find((item) => item.id === id);
   if (!session) throw new Error("会话不存在");
-  if (!fs.existsSync(SSH)) throw new Error("找不到 " + SSH);
-  const secret = await secretFor(session, "login");
-  const term = { id, gen: crypto.randomUUID(), fill: new FillController(), capture: null, arm: false, tail: Buffer.alloc(0) };
-  attachZmodem(term);
+  const local = session.kind === "local";
+  const shell = LOCAL_SHELLS[session.shell] || LOCAL_SHELLS.ps;
+  if (!local && !fs.existsSync(SSH)) throw new Error("找不到 " + SSH);
+  const secret = local ? "" : await secretFor(session, "login");
+  const term = { id, gen: crypto.randomUUID(), fill: new FillController(), capture: null, arm: false, tail: Buffer.alloc(0), local };
+  if (local) term.zActive = () => false;
+  else attachZmodem(term);
   terms.set(id, term);
   hostSend({
     op: "spawn",
     id,
     gen: term.gen,
-    command: sshCommand(session),
+    // 本机 shell 需要真控制台才有回显、行编辑和正确尺寸，所以走 ConPTY；
+    // ssh 会话继续走管道，那是 ZMODEM 字节保真的前提
+    pty: local,
+    command: local ? shell.command : sshCommand(session),
     cwd: app.getPath("home"),
     cols: cols || 80,
     rows: rows || 24,
@@ -385,21 +401,25 @@ async function connect(id, cols, rows) {
       DOCKTERM_SSH_PASS: secret,
     } : undefined,
   });
-  status(id, "正在连接 " + (session.username || "root") + "@" + session.host);
+  status(id, local ? "本机终端 " + shell.label : "正在连接 " + (session.username || "root") + "@" + session.host);
 }
 
 function cleanSession(input, prev) {
-  const hostName = String(input.host || "").trim();
-  if (!/^[A-Za-z0-9_.:[\]-]+$/.test(hostName)) throw new Error("主机只能是 IP 或域名");
-  const port = Number(input.port || 22);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("端口不合法");
-  const username = String(input.username || "").trim() || "root";
-  if (!/^[A-Za-z0-9_.\\-]+$/.test(username)) throw new Error("用户名含不支持的字符");
+  const kind = input.kind === "local" || prev?.kind === "local" ? "local" : "ssh";
+  const hostName = kind === "local" ? "localhost" : String(input.host || "").trim();
+  if (kind === "ssh" && !/^[A-Za-z0-9_.:[\]-]+$/.test(hostName)) throw new Error("主机只能是 IP 或域名");
+  const port = kind === "local" ? 0 : Number(input.port || 22);
+  if (kind === "ssh" && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error("端口不合法");
+  const username = kind === "local" ? "" : String(input.username || "").trim() || "root";
+  if (kind === "ssh" && !/^[A-Za-z0-9_.\\-]+$/.test(username)) throw new Error("用户名含不支持的字符");
+  const shell = LOCAL_SHELLS[input.shell] ? input.shell : (prev?.shell || "ps");
   const id = prev?.id || crypto.randomUUID();
   return {
     id,
+    kind,
+    shell,
     folderId: String(input.folderId || ""),
-    name: String(input.name || "").trim() || hostName,
+    name: String(input.name || "").trim() || (kind === "local" ? "本机 " + LOCAL_SHELLS[shell].label : hostName),
     host: hostName,
     port,
     username,
@@ -765,6 +785,7 @@ ipcMain.handle("write", async (_e, { id, text }) => {
 
 ipcMain.handle("hotkey", async (_e, id) => {
   const session = state.sessions.find((item) => item.id === id);
+  if (session?.kind === "local") return;
   if (!session) return;
   if (!terms.has(id)) {
     await connect(id, 80, 24);
@@ -800,6 +821,7 @@ ipcMain.handle("quick", (_e, { id, quickId, sessionCommand }) => {
 });
 
 ipcMain.handle("upload", (_e, id) => {
+  if (terms.get(id)?.local) throw new Error("本机终端不用 ZMODEM，直接拖文件就行");
   if (!terms.has(id)) throw new Error("还没连接");
   writePty(id, "rz\r");
   status(id, "已发送 rz，等待远端进入接收");
@@ -808,6 +830,7 @@ ipcMain.handle("upload", (_e, id) => {
 ipcMain.handle("upload-paths", (_e, { id, paths }) => {
   const term = terms.get(id);
   if (!term) throw new Error("还没连接");
+  if (term.local) throw new Error("本机终端不用 ZMODEM，文件已在本地");
   const files = (paths || []).filter((file) => fs.existsSync(file) && fs.statSync(file).isFile());
   if (!files.length) throw new Error("没有可上传的文件");
   term.queuedUploads = files;
@@ -822,6 +845,7 @@ ipcMain.handle("upload-paths", (_e, { id, paths }) => {
 });
 
 ipcMain.handle("download", (_e, { id, remotePath }) => {
+  if (terms.get(id)?.local) throw new Error("本机终端不用 ZMODEM，文件已在本地");
   if (!terms.has(id)) throw new Error("还没连接");
   const remote = String(remotePath || "").trim();
   if (!remote) throw new Error("需要远端路径");
@@ -857,6 +881,21 @@ ipcMain.handle("import-json", async () => {
   store.save(dataFile, state);
   send("state", state);
   return state;
+});
+
+// 本机终端：每种 shell 固定一个会话条目，重复点就是重开而不是堆一堆
+ipcMain.handle("open-local", async (_e, shell) => {
+  const key = LOCAL_SHELLS[shell] ? shell : "ps";
+  let session = state.sessions.find((item) => item.kind === "local" && item.shell === key);
+  if (!session) {
+    session = cleanSession({ kind: "local", shell: key });
+    state.sessions.push(session);
+  }
+  store.save(dataFile, state);
+  send("state", state);
+  // 不在这里 connect：让渲染进程先建好终端再连，否则开机 banner 会被吐在没有标签页的时候
+  send("open-tab", session.id);
+  return session.id;
 });
 
 ipcMain.handle("check-update", (_e, manual) => checkUpdate(manual));

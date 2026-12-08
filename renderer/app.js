@@ -8,6 +8,9 @@ const themes = {
   green: { background: "#0c1a0c", foreground: "#b6f5b6", cursor: "#b6f5b6", selectionBackground: "#245c24" },
 };
 
+// 与 src/main.js 的 LOCAL_SHELLS 保持一致（只用来显示副标题）
+const LOCAL_LABEL = { cmd: "命令提示符", ps: "PowerShell", wsl: "WSL bash" };
+
 const $ = (id) => document.getElementById(id);
 let state = { folders: [], sessions: [], quickCommands: [], settings: {} };
 const tabs = new Map();
@@ -64,7 +67,9 @@ function renderSessions() {
       const title = document.createElement("div");
       title.textContent = labelOf(session);
       const meta = document.createElement("small");
-      meta.textContent = (session.username ? session.username + "@" : "") + session.host + ":" + session.port;
+      meta.textContent = session.kind === "local"
+        ? "本机 " + (LOCAL_LABEL[session.shell] || session.shell)
+        : (session.username ? session.username + "@" : "") + session.host + ":" + session.port;
       row.append(title, meta);
       row.ondblclick = () => openTab(session.id);
       row.oncontextmenu = (event) => sessionMenu(event, session);
@@ -262,11 +267,27 @@ function sessionFields() {
 }
 
 async function editSession(session) {
-  const data = await ask(session ? "编辑会话" : "新建会话", sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true });
+  const local = session?.kind === "local";
+  const data = await ask(session ? "编辑会话" : "新建会话", local ? localSessionFields() : sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true });
   if (!data) return;
   if (session) data.id = session.id;
+  if (local) data.kind = "local";
   xs.saveSession(data).catch(toast);
 }
+
+function localSessionFields() {
+  return [
+    { key: "name", label: "名称" },
+    { key: "shell", label: "本机 shell", type: "select", options: Object.entries(LOCAL_LABEL).map(([value, label]) => ({ value, label })) },
+    { key: "folderId", label: "分组", type: "select", options: [{ value: "", label: "（无）" }, ...state.folders.map((f) => ({ value: f.id, label: f.name }))] },
+    { key: "note", label: "备注" },
+  ];
+}
+
+$("local").onclick = async () => {
+  const data = await ask("本机终端", [{ key: "shell", label: "开哪个", type: "select", options: Object.entries(LOCAL_LABEL).map(([value, label]) => ({ value, label })) }], { shell: "ps" });
+  if (data?.shell) xs.openLocal(data.shell).catch(toast);
+};
 
 function sessionMenu(event, session) {
   event.preventDefault();
@@ -499,6 +520,7 @@ xs.onState((next) => {
   renderTabs();
   renderQuick();
 });
+xs.onOpenTab((id) => openTab(id));
 xs.onData(({ id, data }) => {
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data.data || data);
   tabs.get(id)?.term.write(bytes);

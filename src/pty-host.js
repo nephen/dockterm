@@ -1,4 +1,4 @@
-const { spawnPipes } = require("./pty");
+const { spawnPipes, spawnPty } = require("./pty");
 
 const sessions = new Map();
 let buf = "";
@@ -10,7 +10,7 @@ function send(obj) {
 function handle(msg) {
   if (msg.op === "spawn") {
     try {
-      const pty = spawnPipes({
+      const pty = (msg.pty ? spawnPty : spawnPipes)({
         command: msg.command,
         cwd: msg.cwd,
         env: msg.env,
