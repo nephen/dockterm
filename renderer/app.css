@@ -1,16 +1,17 @@
 :root { color-scheme: dark; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; background: #1e1e1e; color: #ddd; }
+html, body { margin: 0; height: 100%; background: #1e1e1e; color: #ddd; font-size: 13px; }
 body { display: flex; }
 aside { width: 250px; display: flex; flex-direction: column; background: #252526; border-right: 1px solid #333; }
 .side-head, header, footer, #searchbar { display: flex; align-items: center; gap: 6px; }
 .side-head, header { justify-content: space-between; padding: 8px; border-bottom: 1px solid #333; }
+.side-head strong { font-size: 14px; }
 #filter, input, textarea, select { background: #1e1e1e; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; }
 #filter { margin: 8px; }
 #sessions { overflow: auto; flex: 1; }
 .folder { padding: 6px 8px 2px; color: #9cdcfe; font-size: 12px; }
 .session { padding: 6px 10px 6px 16px; cursor: pointer; }
-.session small { display: block; color: #888; }
+.session small { display: block; color: #888; font-size: 12px; }
 .session.active { background: #094771; }
 .session:hover { background: #2a2d2e; }
 .side-foot { padding: 8px; color: #888; font-size: 12px; border-top: 1px solid #333; }
@@ -27,10 +28,10 @@ button:hover { background: #505050; }
 #stage { flex: 1; min-width: 0; position: relative; background: #1e1e1e; }
 #quickbar { width: 220px; display: flex; flex-direction: column; border-left: 1px solid #333; background: #252526; }
 #quickbar.hidden { display: none; }
-.quick-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-bottom: 1px solid #333; }
+.quick-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-bottom: 1px solid #333; font-size: 12px; }
 #quick-list, #session-quick-list { overflow: auto; flex: 1; }
 .quick { padding: 6px 8px; cursor: pointer; border-bottom: 1px solid #333; }
-.quick small { display: block; color: #888; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.quick small { display: block; color: #888; white-space: pre; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .quick:hover { background: #2a2d2e; }
 .pane { position: absolute; inset: 0; display: none; padding: 4px; }
 .pane.active { display: block; }
