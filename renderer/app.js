@@ -95,10 +95,12 @@ function renderTabs() {
 function applyTheme() {
   document.body.classList.toggle("light", state.settings.theme === "light");
   document.body.classList.toggle("green", state.settings.theme === "green");
+  const scrollback = Number(state.settings.scrollback) || 5000;
   for (const tab of tabs.values()) {
     tab.term.options.fontFamily = state.settings.fontFamily;
     tab.term.options.fontSize = state.settings.fontSize;
     tab.term.options.theme = themes[state.settings.theme] || themes.dark;
+    tab.term.options.scrollback = scrollback;
     tab.fit.fit();
   }
 }
@@ -140,7 +142,7 @@ function openTab(id) {
       fontFamily: state.settings.fontFamily,
       fontSize: state.settings.fontSize || 14,
       theme: themes[state.settings.theme] || themes.dark,
-      scrollback: 5000,
+      scrollback: Number(state.settings.scrollback) || 5000,
     });
     const fit = new FitAddon();
     const search = new SearchAddon();
@@ -411,8 +413,15 @@ $("settings").onclick = async () => {
     { key: "fontSize", label: "字号" },
     { key: "theme", label: "配色", type: "select", options: [{ value: "dark", label: "深色" }, { value: "light", label: "浅色" }, { value: "green", label: "绿色" }] },
     { key: "downloadDir", label: "ZMODEM 下载目录（可留空使用系统下载目录）" },
+    { key: "scrollback", label: "回滚行数（能往上翻多少历史）", type: "select", options: [
+      { value: "1000", label: "1000 行（最省内存）" },
+      { value: "5000", label: "5000 行（默认）" },
+      { value: "20000", label: "20000 行" },
+      { value: "50000", label: "50000 行" },
+      { value: "100000", label: "100000 行（内存占用大）" },
+    ] },
     { key: "updateCheck", label: "启动时自动检查更新", type: "check" },
-  ], state.settings);
+  ], { ...state.settings, scrollback: String(Number(state.settings.scrollback) || 5000) });
   if (data) xs.saveSettings(data).catch(toast);
 };
 

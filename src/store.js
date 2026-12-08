@@ -13,6 +13,7 @@ const EMPTY = {
     theme: "dark",
     downloadDir: "",
     updateCheck: true,
+    scrollback: 5000,
   },
 };
 

@@ -742,6 +742,7 @@ ipcMain.handle("delete-quick", (_e, id) => {
 });
 
 ipcMain.handle("save-settings", (_e, settings) => {
+  const sb = Math.round(Number(settings.scrollback));
   state.settings = {
     ...state.settings,
     fontFamily: String(settings.fontFamily || state.settings.fontFamily),
@@ -749,6 +750,8 @@ ipcMain.handle("save-settings", (_e, settings) => {
     theme: ["dark", "light", "green"].includes(settings.theme) ? settings.theme : "dark",
     downloadDir: settings.downloadDir ? String(settings.downloadDir) : state.settings.downloadDir,
     updateCheck: settings.updateCheck !== false,
+    // 上限 20 万行：再高就是拿内存换历史，不值（xterm 本身能收到 uint32）
+    scrollback: Number.isFinite(sb) ? Math.min(200000, Math.max(0, sb)) : Number(state.settings.scrollback) || 5000,
   };
   store.save(dataFile, state);
   send("state", state);
