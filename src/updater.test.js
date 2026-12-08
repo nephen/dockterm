@@ -52,6 +52,48 @@ assert.ok(script.includes("@echo off"), "batch header");
 assert.ok(script.includes("robocopy \"C:\\temp\\dockterm-update\\app\" \"D:\\dockterm\""), script.split("\r\n")[12]);
 assert.ok(script.includes("\"D:\\dockterm\\dockterm.exe\""), "relaunch path keeps single backslashes");
 assert.ok(script.includes("Get-Process -Id 4321"), "用 PowerShell 等旧进程退出");
+assert.ok(!script.includes("tasklist"), "tasklist 在无控制台子进程里会卡住");
+assert.ok(!script.includes("rmdir"), "不传 cleanup 就不加清理行");
+const cleanupScript = updater.applyScript("C:\\temp\\up\\app", "D:\\dockterm", 4321, "C:\\temp\\up");
+assert.ok(cleanupScript.includes('rmdir /s /q "C:\\temp\\up"'), "传了 cleanup 要清临时目录");
+assert.ok(cleanupScript.indexOf("rmdir") < cleanupScript.indexOf('del "%~f0"'), "先清目录再删脚本自己");
+
+// 旧临时目录被别的进程扣住文件时（Windows 上 rmdir 会 EBUSY，rmSync 的 force 只容 ENOENT），
+// newAttemptDir 必须还能给出可用目录。Linux 没有文件共享模式，这题只在 Windows 上真跑。
+{
+  const { spawn, spawnSync } = require("child_process");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dockterm-busy-"));
+  const inner = path.join(root, "app", "resources");
+  fs.mkdirSync(inner, { recursive: true });
+  const locked = path.join(inner, "default_app.asar");
+  fs.writeFileSync(locked, "locked");
+  let holder = null;
+  if (process.platform === "win32") {
+    const ps = path.join(root, "hold.ps1");
+    fs.writeFileSync(ps, "$f=[IO.File]::Open('" + locked.replace(/'/g, "''") + "','Open','Read','None'); Start-Sleep -Seconds 12; $f.Close()");
+    holder = spawn("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps], { stdio: "ignore", windowsHide: true });
+    // 等句柄真打开
+    spawnSync("ping", ["-n", "4", "127.0.0.1"], { stdio: "ignore" });
+    let threw = null;
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch (err) { threw = err.code; }
+    console.log("  锁住文件后直接 rmSync:", threw ? "" + threw : "居然删掉了（环境没复现到）");
+    assert.ok(threw, "这个测试环境得先能重现 EBUSY，否则测不到东西");
+  }
+  const dir = updater.newAttemptDir(root);
+  fs.writeFileSync(path.join(dir, "ok.txt"), "1");
+  assert.ok(fs.existsSync(path.join(dir, "ok.txt")), "被占用时也要能写新目录");
+  assert.ok(dir === root || !fs.existsSync(path.join(dir, "app", "resources", "default_app.asar")),
+    "给出的目录里不能带着那份锁住的旧 app 树");
+  if (process.platform === "win32") {
+    assert.notStrictEqual(dir, root, "Windows 上旧 app 树还在时必须换目录");
+    console.log("  旧目录被锁住 → 换到", path.relative(root, dir));
+  }
+  if (holder) {
+    holder.kill();
+    spawnSync("ping", ["-n", "3", "127.0.0.1"], { stdio: "ignore" });  // 等句柄真释放
+  }
+  try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* 还锁着就算了，反正是临时目录 */ }
+}
 assert.ok(script.includes("ie4uinit.exe\" -show"), "换完文件后刷一次图标缓存");
 assert.ok(script.indexOf("ie4uinit") < script.indexOf("start "), "刷缓存要在重新拉起之前");
 assert.ok(!script.includes("tasklist"), "tasklist 在无控制台子进程里会卡住");

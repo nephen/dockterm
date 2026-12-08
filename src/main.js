@@ -29,6 +29,7 @@ let quitting = false;
 let win;
 let updateInfo = null;
 let updateStaging = "";
+let updateAttempt = "";
 
 function findNode() {
   if (process.versions.electron) return process.execPath;
@@ -568,9 +569,9 @@ async function checkUpdate(manual) {
 async function downloadUpdate() {
   const asset = updateInfo && updateInfo.asset;
   if (!asset) throw new Error("先点检查更新");
-  const dir = updateDir();
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
+  const root = updateDir();
+  const dir = updater.newAttemptDir(root);
+  updateAttempt = dir;
   const zip = path.join(dir, safeName(asset.name));
   send("update-progress", { phase: "download", got: 0, total: asset.size });
   await updater.download(asset, zip, (got, total) => send("update-progress", { phase: "download", got, total }));
@@ -596,8 +597,8 @@ function applyUpdate() {
   if (!updateStaging || !fs.existsSync(path.join(updateStaging, "dockterm.exe"))) throw new Error("更新包还没下载好");
   const target = path.dirname(process.execPath);
   if (target.toLowerCase() === path.dirname(updateStaging).toLowerCase()) throw new Error("更新包位置异常");
-  const script = path.join(updateDir(), "apply-update.cmd");
-  fs.writeFileSync(script, updater.applyScript(updateStaging, target, process.pid));
+  const script = path.join(updateAttempt || updateDir(), "apply-update.cmd");
+  fs.writeFileSync(script, updater.applyScript(updateStaging, target, process.pid, updateAttempt || undefined));
   const child = spawn("C:\\Windows\\System32\\cmd.exe", ["/c", script], { detached: true, windowsHide: true, stdio: "ignore" });
   child.unref();
   quitting = true;

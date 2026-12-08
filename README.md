@@ -69,6 +69,8 @@ src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 会�
 
 启动 6 秒后静默检查一次，有新版才提醒；设置里「启动时自动检查更新」可以关掉。只请求 `api.github.com` / `github.com` / `*.githubusercontent.com`，且强制 https；校验不过的包直接删掉。
 
+临时目录 `%TEMP%\dockterm-update\` 里如果有文件被杀软或残留句柄扣住，Windows 删它会报 `EBUSY`（rmSync 的 `force` 只容得下 ENOENT）—— 遇到这种情况会自动换到 `dockterm-update\run-xxxx\` 继续，不会把更新堵死；换文件脚本跑完后会 `rmdir /s /q` 掉本次目录，不会每升一次级在临时目录里堆 123MB。
+
 源码运行（`electron .`）时只提示不替换，请 `git pull`。
 
 ## 发布新版本

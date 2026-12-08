@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const fs = require("fs");
+const path = require("path");
 const https = require("https");
 const http = require("http");
 const { once } = require("events");
@@ -137,9 +138,26 @@ function batPath(text) {
   return '"' + clean + '"';
 }
 
+// 上一次的临时目录可能被杀软/残留句柄扣住（Windows 上 rmdir 会 EBUSY，rmSync 的 force 只容 ENOENT）。
+// 删不掉就另开一个本次专用目录 —— 旧 app\ 子树还在的话，Expand-Archive 会再去覆盖那个锁住的文件，又炸。
+function newAttemptDir(root) {
+  try {
+    fs.rmSync(root, { recursive: true, force: true });
+  } catch { /* 占用：留着 */ }
+  if (!fs.existsSync(path.join(root, "app"))) {
+    try {
+      fs.mkdirSync(root, { recursive: true });
+      return root;
+    } catch { /* 连目录都建不了，往下走 */ }
+  }
+  const fresh = path.join(root, "run-" + Date.now().toString(36) + "-" + crypto.randomBytes(3).toString("hex"));
+  fs.mkdirSync(fresh, { recursive: true });
+  return fresh;
+}
+
 // 绿色版 exe 会锁住自己的文件，只能由外部脚本等进程退出后再覆盖。
 // 不用 tasklist：无控制台的 detached 子进程里它会直接卡住；改用 PowerShell 查进程。
-function applyScript(staging, target, pid) {
+function applyScript(staging, target, pid, cleanup) {
   const num = Number(pid);
   if (!Number.isInteger(num) || num <= 0) throw new Error("无效的进程号");
   // 用 Windows 分隔符拼，path.join 在非 Windows 上会用 /
@@ -153,9 +171,11 @@ function applyScript(staging, target, pid) {
     // 图标资源换了但 Windows 会把旧图标缓存住（同一 exe 路径尤其黏），重启前刷一次
     "\"C:\\Windows\\System32\\ie4uinit.exe\" -show >nul 2>&1",
     `if exist ${batPath(exe)} start "" ${batPath(exe)}`,
+    // 清掉本次下载的临时包（每个版本 123MB，不清会堆在 %TEMP%）
+    ...(cleanup ? [`rmdir /s /q ${batPath(cleanup)} >nul 2>&1`] : []),
     `del "%~f0" >nul 2>&1`,
     "",
   ].join("\r\n");
 }
 
-module.exports = { REPO, check, download, readJson, releaseInfo, pickAsset, parseVersion, compareVersion, applyScript, allowedHost };
+module.exports = { REPO, check, download, readJson, releaseInfo, pickAsset, parseVersion, compareVersion, applyScript, allowedHost, newAttemptDir };
