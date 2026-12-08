@@ -6,6 +6,8 @@ const root = __dirname;
 const dist = path.join(root, "node_modules", "electron", "dist");
 const out = path.join(root, "release");
 const appDir = path.join(out, "resources", "app");
+const icon = path.join(root, "build", "dockterm.ico");
+const rceditBin = path.join(root, "node_modules", "rcedit", "bin", "rcedit-x64.exe");
 const PS = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 
 function copy(src, dest) {
@@ -37,6 +39,21 @@ fs.cpSync(
 );
 copy(path.join(root, "node_modules", "zmodem.js"), path.join(appDir, "node_modules", "zmodem.js"));
 copy(path.join(root, "node_modules", "crc-32"), path.join(appDir, "node_modules", "crc-32"));
+
+// 任务栏图标来自 exe 自带的图标资源，不是窗口图标：electron.exe 改名后里面还是 Electron 原子标
+const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+if (fs.existsSync(rceditBin) && fs.existsSync(icon)) {
+  execFileSync(rceditBin, [path.join(out, "dockterm.exe"),
+    "--set-icon", icon,
+    "--set-file-version", version,
+    "--set-product-version", version,
+    "--set-version-string", "ProductName", "dockterm",
+    "--set-version-string", "FileDescription", "dockterm SSH 终端",
+    "--set-version-string", "OriginalFilename", "dockterm.exe",
+  ], { stdio: "inherit" });
+} else {
+  console.warn("没找到 rcedit 或 build\\dockterm.ico，exe 图标会继续用 Electron 默认图标");
+}
 console.log(path.join(out, "dockterm.exe"), full ? "(完整)" : "(只更新应用文件)");
 
 // GitHub Release 资产：进「检查更新」的下载包，zip 内层就是 release 目录的内容
