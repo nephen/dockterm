@@ -150,6 +150,8 @@ function applyScript(staging, target, pid) {
     "@echo off",
     `"${PS}" -NoProfile -NonInteractive -Command "${wait}"`,
     `robocopy ${batPath(staging)} ${batPath(target)} /E /NFL /NDL /NJH /NJS /R:3 /W:2`,
+    // 图标资源换了但 Windows 会把旧图标缓存住（同一 exe 路径尤其黏），重启前刷一次
+    "\"C:\\Windows\\System32\\ie4uinit.exe\" -show >nul 2>&1",
     `if exist ${batPath(exe)} start "" ${batPath(exe)}`,
     `del "%~f0" >nul 2>&1`,
     "",

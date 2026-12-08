@@ -205,7 +205,7 @@ function spawnPty({ command, cwd, cols, rows, env, onData, onExit }) {
     clearInterval(timer);
     try { CloseHandle(output.read); } catch { /* already closed */ }
     try { CloseHandle(pi.hProcess); } catch { /* already closed */ }
-    onExit(code);
+    if (onExit) onExit(code);
   }
   function close() {
     try { ClosePseudoConsole(hpc[0]); } catch { /* already closed */ }
@@ -317,7 +317,7 @@ function spawnPipes({ command, cwd, env, onData, onExit }) {
     for (const handle of [io.outputRead, err.outputRead, io.inputWrite, pi.hProcess]) {
       try { CloseHandle(handle); } catch { /* already closed */ }
     }
-    onExit(code);
+    if (onExit) onExit(code);
   }
   function pump() {
     if (finished) return;
