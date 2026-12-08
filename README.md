@@ -24,9 +24,11 @@ npm run pack
 
 先 esbuild 打包前端，再刷新 `release\dockterm.exe` 那份绿色版：平时只重拷应用文件（秒级），exe 路径不变，快捷方式不用改。`--full` 连 Electron 运行时一起重拷（改了依赖时用），`--zip` 才产出发布包。打包前先关掉正在运行的 dockterm（koffi 的 `.node` 被内存映射，覆盖会失败），脚本会直接提醒你。
 
-打包同时会用 `rcedit` 把 `build\dockterm.ico` 写进 `dockterm.exe` 的图标资源，并填上版本号和产品信息。这一步不能省：**Windows 任务栏按钮取的是 exe 自带的图标资源**，不是 `BrowserWindow` 的 `icon`（那个只管窗口标题栏和 Alt+Tab），而 `electron.exe` 改名成 `dockterm.exe` 后里面还是 Electron 的原子标。`build\dockterm.ico` 是多尺寸 32 位（16/24/32/48/64/128/256），由 `build\dockterm.png` 生成。
+打包同时会用 `rcedit` 把 `build\dockterm.ico` 写进 `dockterm.exe` 的图标资源，并填上版本号和产品信息。这一步不能省：**Windows 任务栏按钮取的是 exe 自带的图标资源**，不是 `BrowserWindow` 的 `icon`（那个只管窗口标题栏和 Alt+Tab），而 `electron.exe` 改名成 `dockterm.exe` 后里面还是 Electron 的原子标。
 
-改完图标如果任务栏还是旧的，是 Windows 图标缓存：跑 `ie4uinit.exe -show`，或清 `%localappdata%\Microsoft\Windows\Explorer\iconcache*` 后重启 Explorer。
+`build\dockterm.ico` 由 `python3 build/make-ico.py` 从 `build\dockterm.png` 生成（16/24/32/48/64/128/256）。**别用 PIL 直接 `save("x.ico")`** —— 它会把所有尺寸都写成 PNG 压缩条目，而 Windows 只保证 256 用 PNG，小尺寸需要 BMP/DIB + AND 掩码，否则任务栏/快捷方式会拿 16x16 去放大，看起来糊。改 logo 后重跑这个脚本 + `node pack.js` 即可。
+
+改完图标如果任务栏还是旧的，是 Windows 图标缓存：跑 `ie4uinit.exe -show`，或清 `%localappdata%\Microsoft\Windows\Explorer\iconcache*` 后重启 Explorer。已固定到任务栏的快捷方式（`%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\`）里存着旧名字/旧图标引用，得删掉重建或直接取消固定再固定一次。
 
 ## 数据在哪
 
