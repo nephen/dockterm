@@ -25,7 +25,7 @@ button:hover { background: #505050; }
 #searchbar { padding: 6px 8px; background: #252526; }
 #searchbar[hidden] { display: none; }
 #workspace { flex: 1; min-height: 0; display: flex; }
-#stage { flex: 1; min-width: 0; position: relative; background: #1e1e1e; }
+#stage { flex: 1; min-width: 0; position: relative; }
 #quickbar { width: 220px; display: flex; flex-direction: column; border-left: 1px solid #333; background: #252526; }
 #quickbar.hidden { display: none; }
 .quick-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; border-bottom: 1px solid #333; font-size: 12px; }
@@ -51,4 +51,11 @@ menu.ctx button { display: block; width: 100%; text-align: left; border: 0; back
 body.light { background: #fff; color: #222; }
 body.light aside, body.light header, body.light footer, body.light #searchbar, body.light #quickbar, body.light dialog { background: #f3f3f3; color: #222; }
 body.light input, body.light textarea, body.light select, body.light button { background: #fff; color: #222; }
-body.green { background: #0c1a0c; }
+body.green { background: #0c1a0c; color: #b6f5b6; }
+body.green aside, body.green header, body.green footer, body.green #searchbar, body.green #quickbar, body.green dialog { background: #0a150a; color: #b6f5b6; }
+body.green input, body.green textarea, body.green select, body.green button { background: #122512; color: #b6f5b6; }
+body.green .folder, body.green .quick-head { color: #6fdc6f; }
+body.green .session.active, body.green .tab.active { background: #1c4a1c; }
+body.green .session:hover, body.green .quick:hover { background: #143014; }
+body.green .side-foot, body.green .session small, body.green .quick small { color: #6a9a6a; }
+body.green #upd-note { color: #9ee09e; }
