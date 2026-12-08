@@ -42,6 +42,7 @@ npm run pack
 - 上传发 `rz`，下载填远端路径后发 `sz`。远端要有 `lrzsz`。收到的文件进设置里的下载目录。
 - 顶栏「本机」开一个本地 shell 标签页（PowerShell / 命令提示符 / WSL bash），用于看本机环境。本机终端走 ConPTY（真控制台，有回显、行编辑、正确尺寸），不走 ssh 也不参与 ZMODEM 与密码记忆；每种 shell 只固定一条会话，重复点是重开不是堆条目，不要了右键删掉。
 - 回滚行数在「设置 → 回滚行数」里选（1000 / 5000 默认 / 20000 / 50000 / 100000），改完立即作效（已开的标签页也会跟着变），存进 `settings.scrollback`。实测（100 列、每行含中文，dockterm 工作集增量）：1000 行 +6MB、5000 行 +14MB、20000 行 +47MB、50000 行 +104MB、100000 行 +223MB —— 约 2.2KB/行，**每个标签页各算一份**，十几个标签页开 10 万行就是 2GB 量级，代码里上限卡在 20 万行。
+- 连接时会把终端尺寸同步给远端（会话选项「连接时同步终端尺寸」，默认开）：实际是在远端起 shell 前跑一次 `stty rows R cols C`。不修的话 `ssh.exe` 在管道上问不到尺寸，远端 pty 是 0x0，zsh 只能按 terminfo 的 80 列算换行，**长自动建议（zsh-autosuggestions）会被甩到行尾**；容器里的 pty 尺寸是从外层继承的，所以这一条也一并治好了 `docker exec` 进去后的同样错位。已知代价：拖窗口、改字号后这个值会过期，要重开会话才跟上（要实时 resize 得换传输层，见下）。
 - 终端字号：`Ctrl` + 鼠标滚轮，或 `Ctrl` + `=` / `-`，`Ctrl` + `0` 回到 14px。范围 10–28px，全局生效并写回设置（与设置里的「字号」同一个值）；普通滚轮仍然只滚回滚历史，不会误触缩放。
 
 ## 目录
@@ -56,7 +57,7 @@ src/            Electron 主进程
   updater.js      检查 GitHub Release、下载校验 sha256、生成换文件脚本
   pty-host.js     子进程宿主：本机终端用 spawnPty(ConPTY)，ssh 会话用 spawnPipes(管道)
 renderer/       界面（xterm.js）；app.js 是源码，bundle.js 是构建产物
-src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 走真实 GitHub Release；`size-check.js` 看子进程能不能读到终端尺寸；`zmodem-bytes-check.js` 对比管道与 ConPTY 的字节保真；`local-shell-check.js` 验本机 shell 能不能交互；`tty-size-check.js` 实测远端 pty 尺寸；`autosuggest-why.js` 对照四种传输下 zsh 的渲染策略）
+src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 走真实 GitHub Release；`size-check.js` 看子进程能不能读到终端尺寸；`zmodem-bytes-check.js` 对比管道与 ConPTY 的字节保真；`local-shell-check.js` 验本机 shell 能不能交互；`tty-size-check.js` 实测远端 pty 尺寸；`autosuggest-why.js` 对照四种传输下 zsh 的渲染策略；`echo-why.js` 拆尺寸与 ECHO 谁是因）
 DOCKTERM_DUMP=<文件>  启动时把远端发来的原始字节流落盘，排查渲染/转义序列类问题用
 ```
 

@@ -68,10 +68,16 @@ function shQuote(text) {
   return "'" + String(text).replace(/'/g, `'\\''`) + "'";
 }
 
-function sshCommand(session) {
+function sshCommand(session, cols, rows) {
   const user = session.username || "root";
-  // 不用 BatchMode：没存密码的会话也要能当场输一次（dockterm 会识别提示并记住）
   const args = [SSH, "-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", "NumberOfPasswordPrompts=3", "-p", String(session.port), user + "@" + session.host];
+  // ssh.exe 没有控制台时问不到窗口尺寸，只能给远端申请 0x0 的 pty；zsh 只好按 terminfo 的 80 列算换行，
+  // 长自动建议就错位。这里在起 shell 前把尺寸补上（容器会从外层继承，一并治好）。
+  // 代价：拖窗口/改字号后这个值会过期，要重开会话才跟上。
+  if (session.syncSize !== false && Number(cols) > 0 && Number(rows) > 0) {
+    args.push(`stty rows ${Math.round(rows)} cols ${Math.round(cols)} 2>/dev/null; exec "\${SHELL:-/bin/sh}" -l`);
+  }
+  // 不用 BatchMode：没存密码的会话也要能当场输一次（dockterm 会识别提示并记住）
   return args.map(quoteWin).join(" ");
 }
 
@@ -391,7 +397,7 @@ async function connect(id, cols, rows) {
     // 本机 shell 需要真控制台才有回显、行编辑和正确尺寸，所以走 ConPTY；
     // ssh 会话继续走管道，那是 ZMODEM 字节保真的前提
     pty: local,
-    command: local ? shell.command : sshCommand(session),
+    command: local ? shell.command : sshCommand(session, cols, rows),
     cwd: app.getPath("home"),
     cols: cols || 80,
     rows: rows || 24,
@@ -431,14 +437,15 @@ function cleanSession(input, prev) {
     sudoSame: input.sudoSame !== false,
     autoFillLogin: input.autoFillLogin !== false,
     autoFillSudo: input.autoFillSudo !== false,
+    syncSize: input.syncSize !== false,
   };
 }
 
 function publicState() {
   return {
     folders: state.folders,
-    sessions: state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo }) => ({
-      id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo,
+    sessions: state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize }) => ({
+      id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize,
       connected: terms.has(id),
     })),
     quickCommands: state.quickCommands,

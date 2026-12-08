@@ -264,13 +264,14 @@ function sessionFields() {
     { key: "sudoPassword", label: "单独的 sudo 密码", secret: true },
     { key: "autoFillLogin", label: "出现登录提示时自动填入", type: "check" },
     { key: "autoFillSudo", label: "出现 sudo 提示时自动填入", type: "check" },
+    { key: "syncSize", label: "连接时同步终端尺寸到远端（stty，修长自动建议错位；拖窗口后需重连）", type: "check" },
     { key: "note", label: "备注" },
   ];
 }
 
 async function editSession(session) {
   const local = session?.kind === "local";
-  const data = await ask(session ? "编辑会话" : "新建会话", local ? localSessionFields() : sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true });
+  const data = await ask(session ? "编辑会话" : "新建会话", local ? localSessionFields() : sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true, syncSize: true });
   if (!data) return;
   if (session) data.id = session.id;
   if (local) data.kind = "local";
