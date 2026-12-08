@@ -307,6 +307,8 @@ function onHostLine(line) {
     const term = terms.get(msg.id);
     const buf = Buffer.from(msg.data, "base64");
     if (!term || (msg.gen && term.gen !== msg.gen)) return;
+    // 远端到底发了什么转义序列，看渲染错位时用它：DOCKTERM_DUMP=C:\\tmp\\dump.bin node/electron 启动
+    if (process.env.DOCKTERM_DUMP) { try { fs.appendFileSync(process.env.DOCKTERM_DUMP, buf); } catch { /* 写不下就算了 */ } }
     const wasActive = term.zActive();
     try { consumeZmodem(term, buf); } catch (err) {
       status(msg.id, "ZMODEM 错误: " + (err && err.message ? err.message : err));

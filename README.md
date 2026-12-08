@@ -56,7 +56,8 @@ src/            Electron 主进程
   updater.js      检查 GitHub Release、下载校验 sha256、生成换文件脚本
   pty-host.js     子进程宿主：本机终端用 spawnPty(ConPTY)，ssh 会话用 spawnPipes(管道)
 renderer/       界面（xterm.js）；app.js 是源码，bundle.js 是构建产物
-src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 会走真实 GitHub Release；`size-check.js` 看子进程能不能读到终端尺寸；`zmodem-bytes-check.js` 对比管道与 ConPTY 的字节保真；`local-shell-check.js` 验本机 shell 能不能交互）
+src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 走真实 GitHub Release；`size-check.js` 看子进程能不能读到终端尺寸；`zmodem-bytes-check.js` 对比管道与 ConPTY 的字节保真；`local-shell-check.js` 验本机 shell 能不能交互；`tty-size-check.js` 实测远端 pty 尺寸；`autosuggest-why.js` 对照四种传输下 zsh 的渲染策略）
+DOCKTERM_DUMP=<文件>  启动时把远端发来的原始字节流落盘，排查渲染/转义序列类问题用
 ```
 
 ## 自动更新
