@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, nativeImage, ipcMain, dialog, clipboard, shell
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const { spawn } = require("child_process");
+const { spawn, execFileSync } = require("child_process");
 const http = require("http");
 const store = require("./store");
 const vault = require("./vault");
@@ -12,6 +12,7 @@ const { feedZmodem } = require("./zmodem-feed");
 const Zmodem = require("zmodem.js");
 
 const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+const KEYGEN = "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
 // 本机终端：只认这三个，不开自定义命令行（本机 HTTP API 也拿不到这个能力）
 const LOCAL_SHELLS = {
   cmd: { label: "命令提示符", command: "C:\\Windows\\System32\\cmd.exe /d" },
@@ -313,6 +314,13 @@ function onHostLine(line) {
     const term = terms.get(msg.id);
     const buf = Buffer.from(msg.data, "base64");
     if (!term || (msg.gen && term.gen !== msg.gen)) return;
+    // 主机密钥变了：StrictHostKeyChecking=accept-new 只接受新主机，变更一律拒连（防中间人，这是对的）
+    // 但不能只留一屏红字，要给用户一键清除旧记录重连的入口
+    if (!term.hostKeyWarn && /REMOTE HOST IDENTIFICATION HAS CHANGED/.test(buf.toString("latin1"))) {
+      term.hostKeyWarn = true;
+      const hit = state.sessions.find((item) => item.id === msg.id);
+      send("hostkey", { id: msg.id, host: hit ? hit.host : "", port: hit ? hit.port : 22 });
+    }
     // 远端到底发了什么转义序列，看渲染错位时用它：DOCKTERM_DUMP=C:\\tmp\\dump.bin node/electron 启动
     if (process.env.DOCKTERM_DUMP) { try { fs.appendFileSync(process.env.DOCKTERM_DUMP, buf); } catch { /* 写不下就算了 */ } }
     const wasActive = term.zActive();
@@ -946,6 +954,21 @@ ipcMain.handle("open-local", async (_e, shell) => {
   // 不在这里 connect：让渲染进程先建好终端再连，否则开机 banner 会被吐在没有标签页的时候
   send("open-tab", session.id);
   return session.id;
+});
+
+ipcMain.handle("clear-host-key", (_e, id) => {
+  const session = state.sessions.find((item) => item.id === id);
+  if (!session) throw new Error("会话不存在");
+  if (session.kind === "local") throw new Error("本机终端没有 host key");
+  const target = Number(session.port) && Number(session.port) !== 22 ? `[${session.host}]:${session.port}` : String(session.host);
+  let out = "";
+  try {
+    out = execFileSync(KEYGEN, ["-R", target], { encoding: "utf8" });
+  } catch (err) {
+    if (err.status === 3) return { cleared: false, message: target + " 本来就没有旧记录" };  // ssh-keygen: 找不到条目
+    throw new Error("ssh-keygen 失败: " + String(err.message || err).slice(0, 160));
+  }
+  return { cleared: true, message: out.split("\n").map((l) => l.trim()).filter(Boolean)[0] || "已清除" };
 });
 
 ipcMain.handle("check-update", (_e, manual) => checkUpdate(manual));

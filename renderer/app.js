@@ -478,7 +478,42 @@ async function runUpdate(btn) {
   }
 }
 
+// 主机密钥变更：ssh 拒连是对的（防中间人），但要给用户一个明确的补救入口
+function hostKeyDialog(info) {
+  const session = state.sessions.find((item) => item.id === info.id) || info;
+  const modal = $("modal");
+  const form = $("modal-form");
+  form.innerHTML = `<h3>主机密钥变了</h3>
+    <p>${esc(session.name || session.host)}（${esc(session.host)}:${esc(session.port)}）送来的 host key
+    和本机 <code>~/.ssh/known_hosts</code> 里记录的不一致，ssh 已拒绝连接。</p>
+    <p>常见原因：那台机器重装了系统或 sshd、换了另一台同 IP 的机器。<br>
+    少见但危险的原因：有人在中间截你的连接。不确定就先别清除，先核对指纹。</p>
+    <div class="actions">
+      <button type="button" id="hk-cancel">取消</button>
+      <button type="button" id="hk-go">清除旧记录并重连</button>
+    </div>`;
+  modal.showModal();
+  $("hk-cancel").onclick = () => modal.close();
+  $("hk-go").onclick = async () => {
+    const btn = $("hk-go");
+    btn.disabled = true;
+    btn.textContent = "处理中…";
+    try {
+      const result = await xs.clearHostKey(info.id);
+      modal.close();
+      $("status").textContent = result.message + "，正在重连";
+      const tab = tabs.get(info.id);
+      xs.disconnect(info.id).catch(() => {});
+      setTimeout(() => xs.connect(info.id, tab ? tab.term.cols : 120, tab ? tab.term.rows : 32).catch(toast), 500);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = err.message || String(err);
+    }
+  };
+}
+
 $("update").onclick = () => xs.checkUpdate(true).then(showUpdate).catch(toast);
+xs.onHostKey(hostKeyDialog);
 xs.onUpdate((info) => { if (info.available) showUpdate(info); });
 xs.onUpdateProgress(({ phase, got, total, secs }) => {
   const note = $("upd-note");
