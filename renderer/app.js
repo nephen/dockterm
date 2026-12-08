@@ -175,6 +175,10 @@ function openTab(id) {
       xs.paste().then((text) => { if (text) xs.write(id, text); }).catch(toast);
     });
     tabs.set(id, { session, pane, term, fit, search });
+    // pane 默认 display:none，fit 在隐藏元素上量不到东西，会退回默认的 80x24；
+    // 先让它可见再 fit，否则传给远端的尺寸是错的（stty 同步会把这个错值写死）
+    pane.classList.add("active");
+    fit.fit();
     xs.connect(id, term.cols, term.rows).catch(toast);
   }
   showTab(id);
