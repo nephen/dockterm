@@ -553,16 +553,39 @@ function psQuote(text) {
   return "'" + String(text).replace(/'/g, "''") + "'";
 }
 
-function expandZip(zip, dest) {
+const TAR = "C:\\Windows\\System32\\tar.exe";
+const PSEXEC = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+// 跑一个外部命令并保证 stdout/stderr 都被吃掉：spawn 默认给子进程开管道，
+// 没人读 stdout 的话 64KB 填满后子进程会永久阻塞（之前的“一直解压中”就是这么挂的）。
+function runTool(file, args, ms) {
   return new Promise((resolve, reject) => {
-    const child = spawn("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", `Expand-Archive -LiteralPath ${psQuote(zip)} -DestinationPath ${psQuote(dest)} -Force`],
-      { windowsHide: true });
+    const child = spawn(file, args, { windowsHide: true });
     let err = "";
-    child.stderr.on("data", (chunk) => { err += chunk; });
-    child.on("error", reject);
-    child.on("exit", (code) => (code ? reject(new Error("解压失败: " + err.trim().slice(0, 200))) : resolve()));
+    child.stdout.on("data", () => { /* 必须消费 */ });
+    child.stderr.on("data", (chunk) => { err += chunk; if (err.length > 4000) err = err.slice(-2000); });
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* 已退 */ }
+      reject(new Error("解压超时（超过 " + Math.round(ms / 1000) + " 秒）"));
+    }, ms);
+    child.on("error", (e) => { clearTimeout(timer); reject(e); });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      if (code) reject(new Error("解压失败: " + err.trim().slice(0, 200)));
+      else resolve();
+    });
   });
+}
+
+// Windows 自带 bsdtar 解 zip：实测 123MB/266 个文件 4 秒，Expand-Archive 要 13 秒
+async function expandZip(zip, dest) {
+  if (fs.existsSync(TAR)) {
+    await runTool(TAR, ["-xf", zip, "-C", dest], 300000);
+    return;
+  }
+  await runTool(PSEXEC,
+    ["-NoProfile", "-NonInteractive", "-Command", `Expand-Archive -LiteralPath ${psQuote(zip)} -DestinationPath ${psQuote(dest)} -Force`],
+    300000);
 }
 
 async function checkUpdate(manual) {
@@ -585,8 +608,15 @@ async function downloadUpdate() {
   send("update-progress", { phase: "download", got: 0, total: asset.size });
   await updater.download(asset, zip, (got, total) => send("update-progress", { phase: "download", got, total }));
   const appDir = path.join(dir, "app");
-  send("update-progress", { phase: "extract", got: 0, total: 0 });
-  await expandZip(zip, appDir);
+  fs.mkdirSync(appDir, { recursive: true });   // tar 要求目标目录已存在，否则 could not chdir
+  let ticked = 0;
+  send("update-progress", { phase: "extract", got: 0, total: 0, secs: 0 });
+  const ticking = setInterval(() => send("update-progress", { phase: "extract", got: 0, total: 0, secs: ++ticked }), 1000);
+  try {
+    await expandZip(zip, appDir);
+  } finally {
+    clearInterval(ticking);
+  }
   // zip 可能多一层目录，找到真含 dockterm.exe 的那个
   let staging = appDir;
   if (!fs.existsSync(path.join(staging, "dockterm.exe"))) {

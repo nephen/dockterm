@@ -480,12 +480,12 @@ async function runUpdate(btn) {
 
 $("update").onclick = () => xs.checkUpdate(true).then(showUpdate).catch(toast);
 xs.onUpdate((info) => { if (info.available) showUpdate(info); });
-xs.onUpdateProgress(({ phase, got, total }) => {
+xs.onUpdateProgress(({ phase, got, total, secs }) => {
   const note = $("upd-note");
   if (!note || $("modal").open === false) return;
   note.hidden = false;
   note.textContent = phase === "extract"
-    ? "校验并解压中…"
+    ? `校验并解压中 ${secs || 0} 秒…` + (secs >= 30 ? "（偏慢，可能在被杀毒软件扫）" : "")
     : `下载中 ${Math.floor((got / (total || 1)) * 100)}%  ${mb(got)}/${mb(total)}`;
 });
 
