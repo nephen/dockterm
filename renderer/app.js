@@ -172,7 +172,30 @@ function openTab(id) {
     }, true);
     host.addEventListener("contextmenu", (event) => {
       event.preventDefault();
-      xs.paste().then((text) => { if (text) xs.write(id, text); }).catch(toast);
+      xs.paste().then((text) => { if (text) term.paste(text); }).catch(toast);
+    });
+    // Ctrl+V / Ctrl+Shift+V 粘贴：xterm 自己把 Ctrl+V 当控制字符发出去（zsh 里是 quoted-insert），
+    // 所以要在它之前接住，从系统剪贴板取文本发过去；不拦的话粘贴的是空的。
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      const key = (event.key || "").toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && key === "v" && !event.altKey) {
+        event.preventDefault();
+        xs.paste().then((text) => {
+          if (!text) return;
+          // term.paste 会在 shell 开了 bracketed paste 时自动包裹转义序列：
+          // 多行内容整段插入不逐行执行；没开的 shell（如 PowerShell）则和右键粘贴一样
+          term.paste(text);
+        }).catch(toast);
+        return false;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === "c" && term.hasSelection()) {
+        event.preventDefault();
+        xs.copy(term.getSelection()).then(() => { $("status").textContent = "已复制选中内容"; }).catch(() => {});
+        term.clearSelection();
+        return false;
+      }
+      return true;
     });
     tabs.set(id, { session, pane, term, fit, search });
     // pane 默认 display:none，fit 在隐藏元素上量不到东西，会退回默认的 80x24；
