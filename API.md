@@ -13,7 +13,7 @@ Content-Type: application/json
 
 `GET /v1/state`
 
-返回分组、会话、快速命令和是否已连接。
+返回分组、跳板机（jumps）、会话、快速命令和是否已连接。会话带 jumpId/jumpMode（nested=二跳，proxy=-J 转发）。
 
 ## 导入会话
 
@@ -29,7 +29,7 @@ Content-Type: application/json
 }
 ```
 
-单条也可以不包 `sessions`。`group` 不存在时会自动创建。`sudoPassword` 只在 sudo 密码和登录密码不同时填写。
+单条也可以不包 `sessions`。`group` 不存在时会自动创建。`sudoPassword` 只在 sudo 密码和登录密码不同时填写。`jumpId` 填 state 里 jumps 的 id，`jumpMode` 为 `nested`（默认）或 `proxy`。
 
 ## 快速命令
 

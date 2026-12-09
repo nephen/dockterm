@@ -4,6 +4,7 @@ const EMPTY = {
   version: 1,
   folders: [],
   sessions: [],
+  jumps: [],
   quickCommands: [
     { id: "qc-sudo-i", name: "sudo -i", text: "sudo -i" },
   ],
@@ -24,6 +25,7 @@ function load(file) {
       version: 1,
       folders: Array.isArray(data.folders) ? data.folders : [],
       sessions: Array.isArray(data.sessions) ? data.sessions : [],
+      jumps: Array.isArray(data.jumps) ? data.jumps : [],
       quickCommands: Array.isArray(data.quickCommands) ? data.quickCommands : EMPTY.quickCommands,
       settings: { ...EMPTY.settings, ...(data.settings || {}) },
     };

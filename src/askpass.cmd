@@ -1,2 +1,2 @@
 @echo off
-"%DOCKTERM_NODE%" "%~dp0askpass.js"
+"%DOCKTERM_NODE%" "%~dp0askpass.js" %*

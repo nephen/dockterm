@@ -12,7 +12,7 @@ const themes = {
 const LOCAL_LABEL = { cmd: "命令提示符", ps: "PowerShell", wsl: "WSL bash" };
 
 const $ = (id) => document.getElementById(id);
-let state = { folders: [], sessions: [], quickCommands: [], settings: {} };
+let state = { folders: [], sessions: [], jumps: [], quickCommands: [], settings: {} };
 const tabs = new Map();
 const brokenLine = new Set();
 let active = "";
@@ -69,7 +69,8 @@ function renderSessions() {
       const meta = document.createElement("small");
       meta.textContent = session.kind === "local"
         ? "本机 " + (LOCAL_LABEL[session.shell] || session.shell)
-        : (session.username ? session.username + "@" : "") + session.host + ":" + session.port;
+        : (session.username ? session.username + "@" : "") + session.host + ":" + session.port
+          + (session.jumpId ? " ⇢ " + ((state.jumps || []).find((j) => j.id === session.jumpId) || {}).name : "");
       row.append(title, meta);
       row.ondblclick = () => openTab(session.id);
       row.oncontextmenu = (event) => sessionMenu(event, session);
@@ -262,7 +263,7 @@ function ask(title, body, values) {
     const mods = [event.ctrlKey && "Ctrl", event.altKey && "Alt", event.shiftKey && "Shift"].filter(Boolean);
     hotkey.value = [...mods, event.key.length === 1 ? event.key.toUpperCase() : event.key].join("+");
   });
-  modal.showModal();
+  if (!modal.open) modal.showModal();   // 跳板列表→编辑表单是同一个 dialog 原地换内容，不能先 close 再开（close 事件会把新 ask 立刻判成取消）
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
@@ -292,13 +293,18 @@ function sessionFields() {
     { key: "autoFillLogin", label: "出现登录提示时自动填入", type: "check" },
     { key: "autoFillSudo", label: "出现 sudo 提示时自动填入", type: "check" },
     { key: "syncSize", label: "连接时同步终端尺寸到远端（stty，修长自动建议错位；拖窗口后需重连）", type: "check" },
+    { key: "jumpId", label: "跳板机", type: "select", options: [{ value: "", label: "（直连）" }, ...(state.jumps || []).map((j) => ({ value: j.id, label: j.name + "（" + j.host + "）" }))] },
+    { key: "jumpMode", label: "跳板方式", type: "select", options: [
+      { value: "nested", label: "二跳：在跳板上再 ssh（用跳板上的密钥/密码认目标机）" },
+      { value: "proxy", label: "转发：-J 隧道（用本机密钥认目标机，跳板只转发）" },
+    ] },
     { key: "note", label: "备注" },
   ];
 }
 
 async function editSession(session) {
   const local = session?.kind === "local";
-  const data = await ask(session ? "编辑会话" : "新建会话", local ? localSessionFields() : sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true, syncSize: true });
+  const data = await ask(session ? "编辑会话" : "新建会话", local ? localSessionFields() : sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true, syncSize: true, jumpMode: "nested" });
   if (!data) return;
   if (session) data.id = session.id;
   if (local) data.kind = "local";
@@ -411,6 +417,44 @@ $("add-folder").onclick = async () => {
   const data = await ask("新建分组", [{ key: "name", label: "名称" }]);
   if (data) xs.saveFolder(data).catch(toast);
 };
+
+async function editJump(jump) {
+  const data = await ask(jump ? "编辑跳板机" : "新建跳板机", [
+    { key: "name", label: "名称" },
+    { key: "host", label: "主机 / IP" },
+    { key: "port", label: "端口", value: "22" },
+    { key: "username", label: "用户名（留空为 root）" },
+    { key: "password", label: jump ? "登录密码（留空不改；免密登录不用填）" : "登录密码（免密登录不用填）", secret: true },
+  ], jump || { port: 22 });
+  if (!data) { jumpsDialog(); return; }
+  if (jump) data.id = jump.id;
+  await xs.saveJump(data).catch(toast);
+  jumpsDialog();
+}
+
+function jumpsDialog() {
+  const modal = $("modal");
+  const form = $("modal-form");
+  const rows = (state.jumps || []).map((j) =>
+    `<div class="row" data-jump="${esc(j.id)}"><label style="flex:1">${esc(j.name)}<small>${esc(j.username)}@${esc(j.host)}:${esc(j.port)}</small></label>
+     <button type="button" data-edit>编辑</button><button type="button" data-del>删除</button></div>`).join("");
+  form.innerHTML = `<h3>跳板机</h3>${rows || "<p>还没有跳板机。新建后在会话里选「跳板机」即可经它登录。</p>"}
+    <p class="note">二跳＝在跳板上再 ssh，用跳板上的密钥认目标机；转发＝-J 隧道，用本机密钥。目标机密码在终端里输一次会被记住。</p>
+    <div class="actions"><button type="button" id="jump-close">关闭</button><button type="button" id="jump-add">新建跳板机</button></div>`;
+  if (!modal.open) modal.showModal();
+  $("jump-close").onclick = () => modal.close();
+  $("jump-add").onclick = () => editJump(null);
+  for (const row of form.querySelectorAll("[data-jump]")) {
+    const jump = state.jumps.find((j) => j.id === row.dataset.jump);
+    row.querySelector("[data-edit]").onclick = () => editJump(jump);
+    row.querySelector("[data-del]").onclick = async () => {
+      await xs.deleteJump(jump.id).catch(toast);
+      jumpsDialog();
+    };
+  }
+}
+
+$("add-jump").onclick = () => jumpsDialog();
 $("filter").oninput = renderSessions;
 $("upload").onclick = () => active && xs.upload(active).catch(toast);
 $("download").onclick = async () => {

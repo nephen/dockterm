@@ -69,15 +69,34 @@ function shQuote(text) {
   return "'" + String(text).replace(/'/g, `'\\''`) + "'";
 }
 
-function sshCommand(session, cols, rows) {
+function sshCommand(session, cols, rows, jump) {
   const user = session.username || "root";
-  const args = [SSH, "-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", "NumberOfPasswordPrompts=3", "-p", String(session.port), user + "@" + session.host];
   // ssh.exe 没有控制台时问不到窗口尺寸，只能给远端申请 0x0 的 pty；zsh 只好按 terminfo 的 80 列算换行，
   // 长自动建议就错位。这里在起 shell 前把尺寸补上（容器会从外层继承，一并治好）。
   // 代价：拖窗口/改字号后这个值会过期，要重开会话才跟上。
+  let remoteCmd = "";
   if (session.syncSize !== false && Number(cols) > 0 && Number(rows) > 0) {
-    args.push(`stty rows ${Math.round(rows)} cols ${Math.round(cols)} 2>/dev/null; exec "\${SHELL:-/bin/sh}" -l`);
+    remoteCmd = `stty rows ${Math.round(rows)} cols ${Math.round(cols)} 2>/dev/null; exec "\${SHELL:-/bin/sh}" -l`;
   }
+  const opts = ["-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", "NumberOfPasswordPrompts=3"];
+  if (jump && session.jumpMode === "nested") {
+    // 二跳：在跳板机上再 ssh，用跳板上的密钥认目标机（chinatraveljoy 那类只认跳板密钥的机器）。
+    // 坑：Windows ssh.exe 会给「含空格且不含双引号」的远程参数再包一层双引号，shQuote 的单引号会被当成字面量；
+    // 所以内层远程命令自己带双引号（ssh.exe 就不再加），\${SHELL} 防跳板展开、留给目标机展开
+    // 内层用 StrictHostKeyChecking=no：跳板上的 OpenSSH 可能很老（CentOS7 是 7.4，不认 accept-new），
+    // 与用户现有的 ctjrun 两跳脚本一致；外层 Windows ssh.exe 仍是 accept-new
+    const inner = ["ssh", "-tt", "-o", "StrictHostKeyChecking=no", "-o", "NumberOfPasswordPrompts=3", "-p", String(session.port), user + "@" + session.host];
+    if (remoteCmd) {
+      const nestedRemote = "stty rows " + Math.round(rows) + " cols " + Math.round(cols) + " 2>/dev/null; exec \\" + "${SHELL:-/bin/sh} -l";
+      inner.push('"' + nestedRemote + '"');
+    }
+    const args = [SSH, ...opts, "-p", String(jump.port), (jump.username || "root") + "@" + jump.host, inner.join(" ")];
+    return args.map(quoteWin).join(" ");
+  }
+  const args = [SSH, ...opts];
+  if (jump) args.push("-J", (jump.username || "root") + "@" + jump.host + ":" + jump.port);
+  args.push("-p", String(session.port), user + "@" + session.host);
+  if (remoteCmd) args.push(remoteCmd);
   // 不用 BatchMode：没存密码的会话也要能当场输一次（dockterm 会识别提示并记住）
   return args.map(quoteWin).join(" ");
 }
@@ -393,7 +412,23 @@ async function connect(id, cols, rows) {
   const local = session.kind === "local";
   const shell = LOCAL_SHELLS[session.shell] || LOCAL_SHELLS.ps;
   if (!local && !fs.existsSync(SSH)) throw new Error("找不到 " + SSH);
+  const jump = !local && session.jumpId ? state.jumps.find((j) => j.id === session.jumpId) : null;
+  if (!local && session.jumpId && !jump) throw new Error("选过的跳板机已被删除，编辑会话重选");
   const secret = local ? "" : await secretFor(session, "login");
+  const jumpSecret = jump ? await recall("login", jump) : "";
+  // 密码分发：二跳时 askpass 只喂跳板（目标机的密码提示出现在终端里，由既有的提示识别/自动填入处理）；
+  // -J 时两段都由本机 ssh.exe 问 askpass，用 map 按提示里的主机名分发，避免串密码
+  let passEnv = null;
+  if (jump && session.jumpMode === "nested") {
+    if (jumpSecret) passEnv = { DOCKTERM_SSH_PASS: jumpSecret };
+  } else if (jump) {
+    const entries = [];
+    if (jumpSecret) entries.push({ match: jump.host, pass: jumpSecret });
+    if (secret) entries.push({ match: session.host, pass: secret });
+    if (entries.length) passEnv = { DOCKTERM_SSH_PASS_MAP: JSON.stringify(entries) };
+  } else if (secret) {
+    passEnv = { DOCKTERM_SSH_PASS: secret };
+  }
   const term = { id, gen: crypto.randomUUID(), fill: new FillController(), capture: null, arm: false, tail: Buffer.alloc(0), local };
   if (local) term.zActive = () => false;
   else attachZmodem(term);
@@ -405,20 +440,20 @@ async function connect(id, cols, rows) {
     // 本机 shell 需要真控制台才有回显、行编辑和正确尺寸，所以走 ConPTY；
     // ssh 会话继续走管道，那是 ZMODEM 字节保真的前提
     pty: local,
-    command: local ? shell.command : sshCommand(session, cols, rows),
+    command: local ? shell.command : sshCommand(session, cols, rows, jump),
     cwd: app.getPath("home"),
     cols: cols || 80,
     rows: rows || 24,
-    env: secret ? {
+    env: passEnv ? {
       SSH_ASKPASS: path.join(__dirname, "askpass.cmd"),
       SSH_ASKPASS_REQUIRE: "force",
       DISPLAY: "1",
       DOCKTERM_NODE: findNode(),
       ELECTRON_RUN_AS_NODE: "1",
-      DOCKTERM_SSH_PASS: secret,
+      ...passEnv,
     } : undefined,
   });
-  status(id, local ? "本机终端 " + shell.label : "正在连接 " + (session.username || "root") + "@" + session.host);
+  status(id, local ? "本机终端 " + shell.label : "正在连接 " + (session.username || "root") + "@" + session.host + (jump ? "（经 " + jump.name + "）" : ""));
 }
 
 function cleanSession(input, prev) {
@@ -446,14 +481,17 @@ function cleanSession(input, prev) {
     autoFillLogin: input.autoFillLogin !== false,
     autoFillSudo: input.autoFillSudo !== false,
     syncSize: input.syncSize !== false,
+    jumpId: String(input.jumpId || ""),
+    jumpMode: input.jumpMode === "proxy" ? "proxy" : "nested",
   };
 }
 
 function publicState() {
   return {
     folders: state.folders,
-    sessions: state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize }) => ({
-      id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize,
+    jumps: state.jumps,
+    sessions: state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode }) => ({
+      id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode,
       connected: terms.has(id),
     })),
     quickCommands: state.quickCommands,
@@ -954,6 +992,36 @@ ipcMain.handle("open-local", async (_e, shell) => {
   // 不在这里 connect：让渲染进程先建好终端再连，否则开机 banner 会被吐在没有标签页的时候
   send("open-tab", session.id);
   return session.id;
+});
+
+ipcMain.handle("save-jump", async (_e, input) => {
+  const host = String(input.host || "").trim();
+  if (!/^[A-Za-z0-9_.:[\]-]+$/.test(host)) throw new Error("主机只能是 IP 或域名");
+  const port = Number(input.port || 22);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("端口不合法");
+  const username = String(input.username || "").trim() || "root";
+  if (!/^[A-Za-z0-9_.\\-]+$/.test(username)) throw new Error("用户名含不支持的字符");
+  let jump = state.jumps.find((j) => j.id === input.id)
+    || state.jumps.find((j) => j.host === host && j.port === port && j.username === username);
+  if (!jump) {
+    jump = { id: crypto.randomUUID() };
+    state.jumps.push(jump);
+  }
+  Object.assign(jump, { host, port, username, name: String(input.name || "").trim() || host });
+  if (input.password) await remember("login", jump, input.password);
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
+});
+
+ipcMain.handle("delete-jump", async (_e, id) => {
+  const jump = state.jumps.find((j) => j.id === id);
+  if (jump) await remember("login", jump, "");
+  state.jumps = state.jumps.filter((j) => j.id !== id);
+  for (const session of state.sessions) if (session.jumpId === id) session.jumpId = "";
+  store.save(dataFile, state);
+  send("state", state);
+  return state;
 });
 
 ipcMain.handle("clear-host-key", (_e, id) => {

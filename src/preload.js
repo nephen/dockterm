@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld("xs", {
   saveSession: (session) => ipcRenderer.invoke("save-session", session),
   deleteSession: (id) => ipcRenderer.invoke("delete-session", id),
   saveFolder: (folder) => ipcRenderer.invoke("save-folder", folder),
+  saveJump: (jump) => ipcRenderer.invoke("save-jump", jump),
+  deleteJump: (id) => ipcRenderer.invoke("delete-jump", id),
   deleteFolder: (id) => ipcRenderer.invoke("delete-folder", id),
   saveQuick: (quick) => ipcRenderer.invoke("save-quick", quick),
   saveSessionCommand: (command) => ipcRenderer.invoke("save-session-command", command),
