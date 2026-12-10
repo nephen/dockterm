@@ -12,6 +12,8 @@ const themes = {
 const LOCAL_LABEL = { cmd: "命令提示符", ps: "PowerShell", wsl: "WSL bash" };
 
 const $ = (id) => document.getElementById(id);
+// 实例 id = 会话id~序号（复制会话）；首个实例是纯会话id
+const baseOf = (id) => String(id).split("~")[0];
 let state = { folders: [], sessions: [], jumps: [], quickCommands: [], settings: {} };
 const tabs = new Map();
 const brokenLine = new Set();
@@ -63,7 +65,7 @@ function renderSessions() {
     }
     for (const session of list) {
       const row = document.createElement("div");
-      row.className = "session" + (session.id === active ? " active" : "");
+      row.className = "session" + (session.id === baseOf(active) ? " active" : "");
       const title = document.createElement("div");
       title.textContent = labelOf(session);
       const meta = document.createElement("small");
@@ -88,7 +90,7 @@ function renderTabs() {
     const button = document.createElement("button");
     button.className = "tab" + (id === active ? " active" : "");
     const label = document.createElement("span");
-    label.textContent = labelOf(tab.session);
+    label.textContent = labelOf(tab.session) + (id.includes("~") ? " (" + id.split("~")[1] + ")" : "");
     const x = document.createElement("span");
     x.className = "tab-x";
     x.textContent = "×";
@@ -96,8 +98,34 @@ function renderTabs() {
     x.onclick = (event) => { event.stopPropagation(); closeTab(id); };
     button.append(label, x);
     button.onclick = () => showTab(id);
+    button.oncontextmenu = (event) => tabMenu(event, id);
     root.append(button);
   }
+}
+
+// Xshell 式「复制会话」：同一台服务器再开一条连接，不新建侧栏条目
+function tabMenu(event, id) {
+  event.preventDefault();
+  document.querySelector("menu.ctx")?.remove();
+  const menu = document.createElement("menu");
+  menu.className = "ctx";
+  menu.style.left = event.clientX + "px";
+  menu.style.top = event.clientY + "px";
+  for (const [text, run] of [
+    ["复制会话", () => {
+      const base = baseOf(id);
+      const nums = [...tabs.keys()].filter((k) => baseOf(k) === base).map((k) => (k.includes("~") ? Number(k.split("~")[1]) : 1));
+      openTab(base + "~" + (Math.max(...nums) + 1));
+    }],
+    ["关闭", () => closeTab(id)],
+  ]) {
+    const button = document.createElement("button");
+    button.textContent = text;
+    button.onclick = () => { menu.remove(); run(); };
+    menu.append(button);
+  }
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }));
 }
 
 function applyTheme() {
@@ -136,7 +164,7 @@ function zoomBy(delta) {
 }
 
 function openTab(id) {
-  const session = state.sessions.find((item) => item.id === id);
+  const session = state.sessions.find((item) => item.id === baseOf(id));
   if (!session) return;
   if (!tabs.has(id)) {
     const pane = document.createElement("div");
@@ -379,7 +407,7 @@ function commandRow(quick, run, menuItems) {
 }
 
 function renderQuick() {
-  const session = state.sessions.find((item) => item.id === active);
+  const session = state.sessions.find((item) => item.id === baseOf(active));
   const sessionRoot = $("session-quick-list");
   sessionRoot.innerHTML = "";
   for (const quick of session?.commands || []) {
@@ -482,7 +510,7 @@ $("search-prev").onclick = () => current()?.search.findPrevious($("search-input"
 $("quick").onclick = () => $("quickbar").classList.toggle("hidden");
 $("quick-add").onclick = () => editQuick(null);
 $("session-command-add").onclick = () => {
-  const session = state.sessions.find((item) => item.id === active);
+  const session = state.sessions.find((item) => item.id === baseOf(active));
   if (!session) return toast(new Error("先打开一个会话"));
   editSessionCommand(session, null);
 };
@@ -554,7 +582,7 @@ async function runUpdate(btn) {
 
 // 主机密钥变更：ssh 拒连是对的（防中间人），但要给用户一个明确的补救入口
 function hostKeyDialog(info) {
-  const session = state.sessions.find((item) => item.id === info.id) || info;
+  const session = state.sessions.find((item) => item.id === baseOf(info.id)) || info;
   const modal = $("modal");
   const form = $("modal-form");
   form.innerHTML = `<h3>主机密钥变了</h3>

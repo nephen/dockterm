@@ -12,6 +12,8 @@ const { feedZmodem } = require("./zmodem-feed");
 const Zmodem = require("zmodem.js");
 
 const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
+// 同一会话可开多个连接（Xshell 的「复制会话」）：实例 id = 会话id~序号，首个实例保持纯会话id
+const baseId = (id) => String(id).split("~")[0];
 const KEYGEN = "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
 // 本机终端：只认这三个，不开自定义命令行（本机 HTTP API 也拿不到这个能力）
 const LOCAL_SHELLS = {
@@ -300,7 +302,7 @@ function consumeZmodem(term, buf) {
 
 async function handleFill(term, text) {
   if (term.local) return;
-  const session = state.sessions.find((item) => item.id === term.id);
+  const session = state.sessions.find((item) => item.id === baseId(term.id));
   if (!session) return;
   for (const action of term.fill.push(text)) {
     if (action.type === "reject") {
@@ -337,7 +339,7 @@ function onHostLine(line) {
     // 但不能只留一屏红字，要给用户一键清除旧记录重连的入口
     if (!term.hostKeyWarn && /REMOTE HOST IDENTIFICATION HAS CHANGED/.test(buf.toString("latin1"))) {
       term.hostKeyWarn = true;
-      const hit = state.sessions.find((item) => item.id === msg.id);
+      const hit = state.sessions.find((item) => item.id === baseId(msg.id));
       send("hostkey", { id: msg.id, host: hit ? hit.host : "", port: hit ? hit.port : 22 });
     }
     // 远端到底发了什么转义序列，看渲染错位时用它：DOCKTERM_DUMP=C:\\tmp\\dump.bin node/electron 启动
@@ -353,7 +355,7 @@ function onHostLine(line) {
         const plain = text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").trim();
         if (!term.ready && plain && !/password|密码/i.test(plain)) {
           term.ready = true;
-          const session = state.sessions.find((item) => item.id === msg.id);
+          const session = state.sessions.find((item) => item.id === baseId(msg.id));
           status(msg.id, session?.kind === "local"
             ? "本机终端 " + ((LOCAL_SHELLS[session.shell] || {}).label || session.shell)
             : "已连接 " + (session ? (session.username || "root") + "@" + session.host : ""));
@@ -407,7 +409,7 @@ function startHost() {
 
 async function connect(id, cols, rows) {
   if (terms.has(id)) return;
-  const session = state.sessions.find((item) => item.id === id);
+  const session = state.sessions.find((item) => item.id === baseId(id));
   if (!session) throw new Error("会话不存在");
   const local = session.kind === "local";
   const shell = LOCAL_SHELLS[session.shell] || LOCAL_SHELLS.ps;
@@ -492,7 +494,7 @@ function publicState() {
     jumps: state.jumps,
     sessions: state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode }) => ({
       id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode,
-      connected: terms.has(id),
+      connected: [...terms.keys()].some((k) => baseId(k) === id),
     })),
     quickCommands: state.quickCommands,
   };
@@ -756,7 +758,7 @@ ipcMain.handle("save-session", async (_e, input) => {
 
 ipcMain.handle("delete-session", async (_e, id) => {
   const session = state.sessions.find((item) => item.id === id);
-  if (terms.has(id)) hostSend({ op: "kill", id });
+  for (const tid of [...terms.keys()]) if (baseId(tid) === id) hostSend({ op: "kill", id: tid });
   if (session) {
     await remember("login", session, "");
     await remember("sudo", session, "");
@@ -859,7 +861,7 @@ ipcMain.handle("resize", (_e, { id, cols, rows }) => { if (terms.has(id)) hostSe
 ipcMain.handle("write", async (_e, { id, text }) => {
   const term = terms.get(id);
   if (!term) return;
-  const session = state.sessions.find((item) => item.id === id);
+  const session = state.sessions.find((item) => item.id === baseId(id));
   if (term.capture && session) {
     const next = consumeTypedSecret(term.capture, text);
     term.capture.buf = next.buf;
@@ -881,7 +883,7 @@ ipcMain.handle("write", async (_e, { id, text }) => {
 });
 
 ipcMain.handle("hotkey", async (_e, id) => {
-  const session = state.sessions.find((item) => item.id === id);
+  const session = state.sessions.find((item) => item.id === baseId(id));
   if (session?.kind === "local") return;
   if (!session) return;
   if (!terms.has(id)) {
@@ -909,7 +911,7 @@ ipcMain.handle("hotkey", async (_e, id) => {
 });
 
 ipcMain.handle("quick", (_e, { id, quickId, sessionCommand }) => {
-  const session = state.sessions.find((item) => item.id === id);
+  const session = state.sessions.find((item) => item.id === baseId(id));
   const quick = sessionCommand
     ? (session?.commands || []).find((item) => item.id === quickId)
     : state.quickCommands.find((item) => item.id === quickId);
@@ -1026,7 +1028,7 @@ ipcMain.handle("delete-jump", async (_e, id) => {
 });
 
 ipcMain.handle("clear-host-key", (_e, id) => {
-  const session = state.sessions.find((item) => item.id === id);
+  const session = state.sessions.find((item) => item.id === baseId(id));
   if (!session) throw new Error("会话不存在");
   if (session.kind === "local") throw new Error("本机终端没有 host key");
   const target = Number(session.port) && Number(session.port) !== 22 ? `[${session.host}]:${session.port}` : String(session.host);
