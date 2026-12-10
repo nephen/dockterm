@@ -14,7 +14,7 @@
     "build": "esbuild renderer/app.js --bundle --outfile=renderer/bundle.js --format=iife --platform=browser",
     "start": "npm run build && electron .",
     "pack": "npm run build && node pack.js",
-    "test": "node src/prompt.test.js && node src/zmodem-feed.test.js && node src/updater.test.js && node src/askpass.test.js"
+    "test": "node src/prompt.test.js && node src/zmodem-feed.test.js && node src/updater.test.js && node src/askpass.test.js && node src/store.test.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

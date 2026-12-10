@@ -470,7 +470,7 @@ function cleanSession(input, prev) {
     id,
     kind,
     shell,
-    folderId: String(input.folderId || ""),
+    folderId: String(input.folderId || (kind === "local" ? store.LOCAL_FOLDER.id : "")),
     name: String(input.name || "").trim() || (kind === "local" ? "本机 " + LOCAL_SHELLS[shell].label : hostName),
     host: hostName,
     port,
@@ -780,6 +780,7 @@ ipcMain.handle("save-folder", (_e, input) => {
 });
 
 ipcMain.handle("delete-folder", (_e, id) => {
+  if (id === store.LOCAL_FOLDER.id) throw new Error("「本机」是内置分组，不能删除");
   state.folders = state.folders.filter((item) => item.id !== id);
   for (const session of state.sessions) if (session.folderId === id) session.folderId = "";
   store.save(dataFile, state);
