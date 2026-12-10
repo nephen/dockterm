@@ -87,7 +87,14 @@ function renderTabs() {
   for (const [id, tab] of tabs) {
     const button = document.createElement("button");
     button.className = "tab" + (id === active ? " active" : "");
-    button.textContent = labelOf(tab.session);
+    const label = document.createElement("span");
+    label.textContent = labelOf(tab.session);
+    const x = document.createElement("span");
+    x.className = "tab-x";
+    x.textContent = "×";
+    x.title = "关闭（断开连接）";
+    x.onclick = (event) => { event.stopPropagation(); closeTab(id); };
+    button.append(label, x);
     button.onclick = () => showTab(id);
     root.append(button);
   }

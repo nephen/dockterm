@@ -17,8 +17,10 @@ aside { width: 250px; display: flex; flex-direction: column; background: #252526
 .side-foot { padding: 8px; color: #888; font-size: 12px; border-top: 1px solid #333; }
 main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #tabs { display: flex; gap: 4px; overflow: auto; }
-.tab { border: 0; background: #2d2d2d; color: #ddd; border-radius: 4px; padding: 4px 8px; cursor: pointer; }
+.tab { border: 0; background: #2d2d2d; color: #ddd; border-radius: 4px; padding: 4px 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .tab.active { background: #094771; }
+.tab-x { opacity: 0.55; padding: 0 3px; border-radius: 3px; font-size: 13px; line-height: 1; }
+.tab-x:hover { opacity: 1; background: rgba(255, 255, 255, 0.18); }
 .tools { display: flex; gap: 4px; }
 button { background: #3c3c3c; color: #ddd; border: 1px solid #555; border-radius: 4px; padding: 4px 8px; cursor: pointer; }
 button:hover { background: #505050; }
