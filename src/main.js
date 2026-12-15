@@ -8,7 +8,7 @@ const store = require("./store");
 const vault = require("./vault");
 const updater = require("./updater");
 const { FillController, consumeTypedSecret, shellPrompt } = require("./prompt");
-const { feedZmodem } = require("./zmodem-feed");
+const { feedZmodem, toleratePingZRPOS } = require("./zmodem-feed");
 const Zmodem = require("zmodem.js");
 
 const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
@@ -172,6 +172,10 @@ async function sendFileList(term, zsession, filePaths) {
       let shown = 0;
       for await (const chunk of fs.createReadStream(file, { highWaterMark: 8192 })) {
         await xfer.send(chunk);
+        // 上传必须背压：zmodem.js 是无 ack 的 firehose，不等 drain 会把整个文件按磁盘速度
+        // 堆进 IPC（1.4GB 实测 main 进程 rss 冲到 3.8GB，再大就把 pty-host 压死 →「终端进程没起来」）；
+        // 等 drain 后发送速率被网络自然限速，rss 稳定在几十 MB，传输总时长不变
+        if (host && host.stdin.writableNeedDrain) await new Promise((r) => host.stdin.once("drain", r));
         sent += chunk.length;
         if (sent - shown >= 256 * 1024 || sent === size) {
           shown = sent;
@@ -279,6 +283,7 @@ function attachZmodem(term) {
       try {
         const zsession = detection.confirm();
         if (zsession.type === "send") {
+          toleratePingZRPOS(zsession);
           const queued = term.queuedUploads || [];
           term.queuedUploads = [];
           if (queued.length) await sendFileList(term, zsession, queued);

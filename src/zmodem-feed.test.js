@@ -1,6 +1,6 @@
 const assert = require("assert");
 const Zmodem = require("zmodem.js");
-const { feedZmodem } = require("./zmodem-feed");
+const { feedZmodem, toleratePingZRPOS } = require("./zmodem-feed");
 
 function capture(chunk) {
   const sent = [];
@@ -60,6 +60,34 @@ const finishState = { tail: Buffer.alloc(0) };
 feedZmodem(finishing, Buffer.concat([header, ZFIN, prompt]), finishState);
 assert.strictEqual(ended, true);
 assert.strictEqual(finishing.get_confirmed_session(), null);
+
+// toleratePingZRPOS：未注册处理器的 ZRPOS ping 要忽略（含 handler 为 null 的选文件弹窗阶段），
+// 其它未注册 header 照抛，已注册 ZRPOS 的（首个=接受文件、传输中=re-arm）走原处理器不吞。
+{
+  const mkFake = (handler) => ({
+    _next_header_handler: handler,
+    _consume_header(hdr) {
+      const h = this._next_header_handler && this._next_header_handler[hdr.NAME];
+      if (!h) throw new Error("Unhandled header: " + hdr.NAME);
+      h.call(this, hdr);
+    },
+  });
+  const seen = [];
+  const waiting = mkFake({ ZRINIT() { seen.push("ZRINIT"); } });
+  toleratePingZRPOS(waiting);
+  waiting._consume_header({ NAME: "ZRPOS" });
+  assert.deepStrictEqual(seen, [], "ping ZRPOS 不应触发任何处理器");
+  waiting._consume_header({ NAME: "ZRINIT" });
+  assert.deepStrictEqual(seen, ["ZRINIT"], "正常 header 要照常处理");
+  assert.throws(() => waiting._consume_header({ NAME: "ZSKIP" }), /Unhandled/, "其它未注册 header 照抛");
+  const nullState = mkFake(null);
+  toleratePingZRPOS(nullState);
+  nullState._consume_header({ NAME: "ZRPOS" }); // 弹窗阶段 handler=null，也不能抛
+  const registered = mkFake({ ZRPOS() { seen.push("ZRPOS"); } });
+  toleratePingZRPOS(registered);
+  registered._consume_header({ NAME: "ZRPOS" });
+  assert.deepStrictEqual(seen, ["ZRINIT", "ZRPOS"], "已注册的 ZRPOS 必须走原处理器");
+}
 
 // 端到端回归：大文件 payload 里天然含裸 `**B`(2a 2a 42) 时，管道流不得被改写。
 // 曾有 ConPTY 修复逻辑往 payload 插 0x18，导致 CRC 损坏、接收端少计数，最后 ZEOF offset mismatch。

@@ -84,4 +84,17 @@ function feedZmodem(sentry, chunk, state) {
   }
 }
 
-module.exports = { feedZmodem };
+// zmodem.js 的 Send 状态机在等 ZACK / 等 ZRINIT / 等 ZFIN 等状态下没注册 ZRPOS 处理器，
+// 而 rz 在网络停顿时会发 ZRPOS ping（协议允许；发送端本就无重传能力），到达即抛
+// "Unhandled header: ZRPOS" 打断整个传输（大文件上传时间长，必中）。这里让 Send
+// 会话忽略未注册处理器的 ZRPOS；已注册的（首个 ZRPOS=接受文件、传输中=re-arm）照常处理。
+function toleratePingZRPOS(zsession) {
+  const orig = zsession._consume_header.bind(zsession);
+  zsession._consume_header = (hdr) => {
+    const handler = zsession._next_header_handler;
+    if (hdr.NAME === "ZRPOS" && !(handler && handler.ZRPOS)) return;
+    return orig(hdr);
+  };
+}
+
+module.exports = { feedZmodem, toleratePingZRPOS };
