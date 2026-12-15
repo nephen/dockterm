@@ -45,9 +45,10 @@ footer { min-height: 28px; padding: 4px 8px; border-top: 1px solid #333; color: 
 .zdlg-head button { border: 0; background: transparent; padding: 0 6px; font-size: 16px; line-height: 1; }
 .zdlg-bar { margin: 16px 12px 6px; height: 14px; border: 1px solid #555; background: #1c1c1c; }
 #zdlg-fill { height: 100%; width: 0%; background: #3a8f3a; transition: width .2s; }
-.zdlg-fields { margin: 10px 12px 14px; border-collapse: collapse; font-size: 12px; width: calc(100% - 24px); }
-.zdlg-fields td { padding: 2px 8px 2px 0; color: #aaa; white-space: nowrap; vertical-align: top; }
-.zdlg-fields td:last-child { color: #eee; word-break: break-all; }
+.zdlg-fields { margin: 10px 12px 14px; border-collapse: collapse; font-size: 12px; width: calc(100% - 24px); table-layout: fixed; }
+.zdlg-fields td { padding: 2px 8px 2px 0; color: #aaa; white-space: nowrap; vertical-align: top; width: 5.5em; }
+/* 值列必须能换行：nowrap 会压掉 word-break，长文件名曾因此溢出弹窗 */
+.zdlg-fields td:last-child { width: auto; color: #eee; white-space: normal; word-break: break-all; overflow-wrap: anywhere; }
 .zdlg-foot { display: flex; justify-content: flex-end; padding: 0 12px 12px; }
 #zdlg-cancel { border-color: #b66; color: #f3d6d6; }
 #zdlg-cancel:hover { background: #7a3535; }
