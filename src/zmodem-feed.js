@@ -1,7 +1,6 @@
 const Zmodem = require("zmodem.js");
 const ZFIN = Buffer.from(Zmodem.Header.build("ZFIN").to_hex()).subarray(0, 18);
 const HEADER = Buffer.from([0x2a, 0x2a, 0x18, 0x42]); // **<CAN>B
-const BROKEN = Buffer.from([0x2a, 0x2a, 0x42]); // ConPTY drops the 0x18
 const PREFIX = [0x2a, 0x2a];
 
 function heldSuffix(bytes) {
@@ -12,32 +11,6 @@ function heldSuffix(bytes) {
     if (ok) return k;
   }
   return 0;
-}
-
-function restore(bytes) {
-  const out = [];
-  for (let i = 0; i < bytes.length;) {
-    const b = bytes[i];
-    const b2 = bytes[i + 1];
-    // ConPTY replaces the first asterisk with U+FFFD and drops 0x18.
-    const brokenStar = b === 0xef && b2 === 0xbf && bytes[i + 2] === 0xbd;
-    const star = b === 0x2a || brokenStar;
-    const second = brokenStar ? bytes[i + 3] : b2;
-    const third = brokenStar ? bytes[i + 4] : bytes[i + 2];
-    if (star && second === 0x2a && third === 0x42) {
-      out.push(0x2a, 0x2a, 0x18, 0x42);
-      i += brokenStar ? 5 : 3;
-      continue;
-    }
-    if (b === 0x2a && b2 === 0x2a && bytes[i + 2] === 0x18 && bytes[i + 3] === 0x42) {
-      out.push(0x2a, 0x2a, 0x18, 0x42);
-      i += 4;
-      continue;
-    }
-    out.push(b);
-    i++;
-  }
-  return Buffer.from(out);
 }
 
 function headerEnd(bytes, at) {
@@ -54,8 +27,10 @@ function headerEnd(bytes, at) {
 
 // zmodem.js only accepts a session when the chunk ends on the hex header.
 // sz often delivers that header with the echoed command or the next packet.
+// ZMODEM 只跑在 ssh 命名管道上（字节保真），流里出现裸 `**B` 是二进制 payload 本身，
+// 绝不能按 ConPTY 损坏去「修复」——曾因此往 payload 里插 0x18，大文件必 CRC 损坏、ZEOF offset mismatch。
 function feedZmodem(sentry, chunk, state) {
-  const bytes = restore(state.tail?.length ? Buffer.concat([state.tail, chunk]) : Buffer.from(chunk));
+  const bytes = state.tail?.length ? Buffer.concat([state.tail, chunk]) : Buffer.from(chunk);
   state.tail = Buffer.alloc(0);
   let off = 0;
   while (off < bytes.length) {

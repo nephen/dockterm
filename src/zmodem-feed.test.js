@@ -43,16 +43,6 @@ const plain = capture(Buffer.from("root@nas:~# "));
 assert.strictEqual(plain.detected, null);
 assert.strictEqual(plain.tail.length, 0);
 
-const stripped = Buffer.from(header.filter((b) => b !== 0x18));
-const restored = capture(Buffer.concat([Buffer.from("sz access.conf\r\n"), stripped, Buffer.from("next")]));
-assert.strictEqual(restored.detected && restored.detected.type, "receive");
-assert.ok(restored.sent.length > 8);
-
-const replacement = Buffer.concat([Buffer.from([0xef, 0xbf, 0xbd]), stripped.subarray(1)]);
-const replaced = capture(Buffer.concat([Buffer.from("sz\r\n"), replacement, Buffer.from("next")]));
-assert.strictEqual(replaced.detected && replaced.detected.type, "receive");
-assert.ok(replaced.sent.length > 8);
-
 const ZFIN = Buffer.from(Zmodem.Header.build("ZFIN").to_hex());
 const prompt = Buffer.from("\x1b[?2004hroot@nas:~# ");
 let ended = false;
@@ -71,4 +61,67 @@ feedZmodem(finishing, Buffer.concat([header, ZFIN, prompt]), finishState);
 assert.strictEqual(ended, true);
 assert.strictEqual(finishing.get_confirmed_session(), null);
 
-console.log("zmodem-feed.test.js ok");
+// 端到端回归：大文件 payload 里天然含裸 `**B`(2a 2a 42) 时，管道流不得被改写。
+// 曾有 ConPTY 修复逻辑往 payload 插 0x18，导致 CRC 损坏、接收端少计数，最后 ZEOF offset mismatch。
+const e2e = async () => {
+  const SIZE = 4 * 1024 * 1024;
+  const payload = Buffer.alloc(SIZE);
+  for (let i = 0; i < SIZE; i++) payload[i] = (i * 7 + 13) & 0xff;
+  for (const at of [1 << 20, 2 << 20, 3 << 20]) payload.set(Buffer.from([0x2a, 0x2a, 0x42]), at);
+
+  let received = 0, err = null, ended = false;
+  const toSenderQ = [], toReceiverQ = [];
+  let sendSession = null;
+  const e2eState = { tail: Buffer.alloc(0) };
+  const e2eSentry = new Zmodem.Sentry({
+    to_terminal() {},
+    sender(octets) { toSenderQ.push(Buffer.from(octets)); },
+    on_retract() {},
+    on_detect(detection) {
+      const zs = detection.confirm();
+      zs.on("offer", (offer) => { offer.accept({ on_input: (oct) => { received += oct.length; } }); });
+      zs.on("session_end", () => { ended = true; });
+      zs.start();
+    },
+  });
+  const pump = async () => {
+    for (let i = 0; i < 100000; i++) {
+      let work = false;
+      while (toReceiverQ.length) {
+        work = true;
+        try { feedZmodem(e2eSentry, toReceiverQ.shift(), e2eState); } catch (e) { if (!err) err = e; }
+      }
+      while (toSenderQ.length) {
+        work = true;
+        try { sendSession.consume([...toSenderQ.shift()]); } catch (e) { if (!err) err = e; }
+      }
+      if (!work) return;
+      await new Promise((r) => setImmediate(r));
+    }
+  };
+  feedZmodem(e2eSentry, Buffer.from(Zmodem.Header.build("ZRQINIT").to_hex()), e2eState);
+  sendSession = Zmodem.Session.parse([...toSenderQ.shift()]);
+  sendSession.set_sender((octets) => toReceiverQ.push(Buffer.from(octets)));
+  await pump();
+  const offerP = sendSession.send_offer({ name: "big.bin", size: SIZE, mode: 0o644, files_remaining: 1, bytes_remaining: SIZE });
+  await pump();
+  const xfer = await offerP;
+  for (let off = 0; off < SIZE; off += 64 * 1024) {
+    xfer.send(payload.subarray(off, Math.min(SIZE, off + 64 * 1024)));
+    await pump();
+  }
+  xfer.end();
+  await pump();
+  sendSession.close();
+  await pump();
+  assert.strictEqual(err, null, "传输不应出错: " + (err && (err.message || err)));
+  assert.strictEqual(received, SIZE, "接收端计数必须等于文件大小");
+  assert.strictEqual(ended, true, "会话应正常结束");
+};
+
+// 挂死保护：promise 不落定时事件循环排空会让进程静默退出 0，断言根本没跑
+const watchdog = setTimeout(() => { console.error("e2e 超时未完成"); process.exit(1); }, 60000);
+e2e().then(
+  () => { clearTimeout(watchdog); console.log("zmodem-feed.test.js ok"); },
+  (e) => { console.error(e); process.exit(1); }
+);
