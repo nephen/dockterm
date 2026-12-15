@@ -72,6 +72,10 @@ function shQuote(text) {
   return "'" + String(text).replace(/'/g, `'\\''`) + "'";
 }
 
+// 起 shell 前用 OSC 标题序列把本会话的 pts 报回来（渲染器不听 title，通道空闲），
+// 取消传输时据此 pkill -t 精确清场，不误杀同机其它会话的 sz/rz；报不回来就退回全主机 pkill
+const TTY_PROBE = `printf '\\033]0;%s\\007' "$(tty 2>/dev/null)"`;
+
 function sshCommand(session, cols, rows, jump) {
   const user = session.username || "root";
   // ssh.exe 没有控制台时问不到窗口尺寸，只能给远端申请 0x0 的 pty；zsh 只好按 terminfo 的 80 列算换行，
@@ -79,7 +83,7 @@ function sshCommand(session, cols, rows, jump) {
   // 代价：拖窗口/改字号后这个值会过期，要重开会话才跟上。
   let remoteCmd = "";
   if (session.syncSize !== false && Number(cols) > 0 && Number(rows) > 0) {
-    remoteCmd = `stty rows ${Math.round(rows)} cols ${Math.round(cols)} 2>/dev/null; exec "\${SHELL:-/bin/sh}" -l`;
+    remoteCmd = `stty rows ${Math.round(rows)} cols ${Math.round(cols)} 2>/dev/null; ${TTY_PROBE}; exec "\${SHELL:-/bin/sh}" -l`;
   }
   const opts = ["-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", "NumberOfPasswordPrompts=3"];
   if (jump && session.jumpMode === "nested") {
@@ -90,7 +94,8 @@ function sshCommand(session, cols, rows, jump) {
     // 与用户现有的 ctjrun 两跳脚本一致；外层 Windows ssh.exe 仍是 accept-new
     const inner = ["ssh", "-tt", "-o", "StrictHostKeyChecking=no", "-o", "NumberOfPasswordPrompts=3", "-p", String(session.port), user + "@" + session.host];
     if (remoteCmd) {
-      const nestedRemote = "stty rows " + Math.round(rows) + " cols " + Math.round(cols) + " 2>/dev/null; exec \\" + "${SHELL:-/bin/sh} -l";
+      // 跳板层会先解析一遍双引号内内容：$(tty) 加反斜杠留给目标机展开
+      const nestedRemote = "stty rows " + Math.round(rows) + " cols " + Math.round(cols) + " 2>/dev/null; " + TTY_PROBE.replace("$(tty", "\\$(tty") + "; exec \\" + "${SHELL:-/bin/sh} -l";
       inner.push('"' + nestedRemote + '"');
     }
     const args = [SSH, ...opts, "-p", String(jump.port), (jump.username || "root") + "@" + jump.host, inner.join(" ")];
@@ -357,6 +362,11 @@ function onHostLine(line) {
     const term = terms.get(msg.id);
     const buf = Buffer.from(msg.data, "base64");
     if (!term || (msg.gen && term.gen !== msg.gen)) return;
+    // 捕获连接时远端报回的 pts（OSC 标题序列），供取消传输精确 pkill；跨 chunk 截断就放弃，退回全主机清场
+    if (!term.remoteTty) {
+      const m = buf.toString("latin1").match(/\x1b\]0;(\/dev\/(?:pts\/\d+|tty\d+))\x07/);
+      if (m) term.remoteTty = m[1];
+    }
     // 主机密钥变了：StrictHostKeyChecking=accept-new 只接受新主机，变更一律拒连（防中间人，这是对的）
     // 但不能只留一屏红字，要给用户一键清除旧记录重连的入口
     if (!term.hostKeyWarn && /REMOTE HOST IDENTIFICATION HAS CHANGED/.test(buf.toString("latin1"))) {
@@ -989,8 +999,11 @@ ipcMain.handle("zmodem-cancel", (_e, id) => {
     const session = state.sessions.find((item) => item.id === baseId(id));
     if (!session || session.kind === "local" || !terms.has(id)) return;
     const killId = session.id + "~zkill";
+    // 精确到本会话的 pts；没捕到 pts（syncSize 关/探针被截断）才退回全主机
+    const ttyName = term.remoteTty ? term.remoteTty.replace(/^\/dev\//, "") : "";
+    const pk = ttyName ? `pkill -9 -t ${ttyName} -x sz; pkill -9 -t ${ttyName} -x rz` : "pkill -9 -x sz; pkill -9 -x rz";
     connect(killId, 80, 24).then(() => {
-      writePty(killId, "pkill -9 -x sz; pkill -9 -x rz; true\r");
+      writePty(killId, pk + "; true\r");
       setTimeout(() => { try { hostSend({ op: "kill", id: killId }); } catch { /* 已退出 */ } }, 4000);
     }).catch(() => { /* 连不上就算了，sz 挂着不碍本机 */ });
   }, 1500);
