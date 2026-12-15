@@ -53,6 +53,17 @@
     <footer id="status">未连接</footer>
   </main>
   <dialog id="modal"><form id="modal-form" method="dialog"></form></dialog>
+  <dialog id="zdlg">
+    <div class="zdlg-head"><span id="zdlg-title">文件传输</span><button id="zdlg-x" type="button" title="隐藏对话框（传输继续）">×</button></div>
+    <div class="zdlg-bar"><div id="zdlg-fill"></div></div>
+    <table class="zdlg-fields">
+      <tr><td>文件名:</td><td id="zdlg-name"></td></tr>
+      <tr><td>文件大小:</td><td id="zdlg-size"></td></tr>
+      <tr><td>传输大小:</td><td id="zdlg-got"></td></tr>
+      <tr><td>传输速率:</td><td id="zdlg-rate"></td></tr>
+    </table>
+    <div class="zdlg-foot"><button id="zdlg-cancel" type="button">取消</button></div>
+  </dialog>
   <script src="./bundle.js"></script>
 </body>
 </html>

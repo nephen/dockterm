@@ -48,6 +48,7 @@ function send(channel, payload) {
 }
 
 function status(id, text) {
+  if (String(id).includes("~zkill")) return; // 清理用隐形会话不打扰状态栏
   send("status", { id, text });
 }
 
@@ -170,6 +171,7 @@ async function sendFileList(term, zsession, filePaths) {
     if (xfer) {
       let sent = 0;
       let shown = 0;
+      send("zprog", { id: term.id, dir: "up", name, size, got: 0 });
       for await (const chunk of fs.createReadStream(file, { highWaterMark: 8192 })) {
         await xfer.send(chunk);
         // 上传必须背压：zmodem.js 是无 ack 的 firehose，不等 drain 会把整个文件按磁盘速度
@@ -181,6 +183,7 @@ async function sendFileList(term, zsession, filePaths) {
           shown = sent;
           const pct = size ? Math.floor(sent * 100 / size) : 100;
           status(term.id, `上传 ${name} ${pct}%  ${sent}/${size}`);
+          send("zprog", { id: term.id, dir: "up", name, size, got: sent });
         }
       }
       await xfer.end();
@@ -198,6 +201,8 @@ async function sendFiles(term, zsession) {
     title: "选择要上传的文件",
     properties: ["openFile", "multiSelections"],
   });
+  // 选文件期间用户可能已在传输弹窗里点了取消：原生 dialog 关不掉，回来后发现取消就直接收场
+  if (term.zCancelled) return;
   if (picked.canceled || !picked.filePaths.length) {
     await zsession.close();
     status(term.id, "已取消上传");
@@ -215,12 +220,15 @@ function receiveFiles(term, zsession) {
       let dest = path.join(dir, safeName(details.name));
       if (fs.existsSync(dest)) dest = path.join(dir, Date.now() + "-" + safeName(details.name));
       const out = fs.createWriteStream(dest);
+      term.zOut = out;
+      term.zDest = dest;
       let got = 0;
       let shown = 0;
       const total = Number(details.size) || 0;
       const show = () => {
         const pct = total ? Math.min(100, Math.floor(got * 100 / total)) : 0;
         status(term.id, total ? `接收 ${path.basename(dest)} ${pct}%  ${got}/${total}` : `接收 ${path.basename(dest)} ${got} 字节`);
+        send("zprog", { id: term.id, dir: "down", name: path.basename(dest), size: total, got });
       };
       show();
       try {
@@ -244,11 +252,13 @@ function receiveFiles(term, zsession) {
           out.on("error", reject);
           out.end(() => done());
         });
+        term.zOut = term.zDest = null;
         status(term.id, `已保存 ${dest}（${got} 字节）`);
       } catch (err) {
         out.destroy();
+        term.zOut = term.zDest = null;
         try { offer.skip(); } catch { /* already finished */ }
-        status(term.id, "接收失败: " + err.message);
+        if (!term.zCancelled) status(term.id, "接收失败: " + err.message);
       }
     });
     zsession.on("session_end", () => {
@@ -279,9 +289,13 @@ function attachZmodem(term) {
     },
     async on_detect(detection) {
       active = true;
+      term.zCancelled = false;
+      term.zMute = false;
+      send("zstate", { id: term.id, active: true });
       status(term.id, "ZMODEM 传输");
       try {
         const zsession = detection.confirm();
+        term.zSession = zsession;
         if (zsession.type === "send") {
           toleratePingZRPOS(zsession);
           const queued = term.queuedUploads || [];
@@ -291,10 +305,13 @@ function attachZmodem(term) {
         }
         else await receiveFiles(term, zsession);
       } catch (err) {
-        status(term.id, "ZMODEM 失败: " + (err && err.message ? err.message : err));
+        if (!term.zCancelled) status(term.id, "ZMODEM 失败: " + (err && err.message ? err.message : err));
         try { detection.deny(); } catch { /* already confirmed */ }
       } finally {
         active = false;
+        term.zSession = null;
+        term.zOut = term.zDest = null;
+        send("zstate", { id: term.id, active: false });
       }
     },
   });
@@ -349,6 +366,12 @@ function onHostLine(line) {
     }
     // 远端到底发了什么转义序列，看渲染错位时用它：DOCKTERM_DUMP=C:\\tmp\\dump.bin node/electron 启动
     if (process.env.DOCKTERM_DUMP) { try { fs.appendFileSync(process.env.DOCKTERM_DUMP, buf); } catch { /* 写不下就算了 */ } }
+    // 取消后 sz 残余的百 MB 级垃圾若灌进渲染器，会把 main 主线程拖住十几秒（GC/IPC 积压），
+    // 连取消序列都排队迟到；静音丢弃，静默 3 秒认为 sz 已死再放行并回车刷提示符
+    if (term.zMute) {
+      if (term.zArmUnmute) term.zArmUnmute();
+      return;
+    }
     const wasActive = term.zActive();
     try { consumeZmodem(term, buf); } catch (err) {
       status(msg.id, "ZMODEM 错误: " + (err && err.message ? err.message : err));
@@ -929,6 +952,48 @@ ipcMain.handle("upload", (_e, id) => {
   if (!terms.has(id)) throw new Error("还没连接");
   writePty(id, "rz\r");
   status(id, "已发送 rz，等待远端进入接收");
+});
+
+ipcMain.handle("zmodem-cancel", (_e, id) => {
+  const term = terms.get(id);
+  if (!term || !term.zActive || !term.zActive()) return;
+  term.zCancelled = true;
+  // abort() 发 ZMODEM 标准取消序列（5×CAN+5×BS），触发 session_end，并把 sender 换成抛错桩
+  try { if (term.zSession && !term.zSession.aborted()) term.zSession.abort(); } catch { /* sender 已断，效果相同 */ }
+  // abort 后 sentry 若还挂着会话，每个 chunk 都会抛 already_aborted；放掉它让后续输出流回终端
+  if (term.sentry) term.sentry._zsession = null;
+  if (term.zOut) {
+    const dest = term.zDest;
+    // Windows 上 fd 还开着时 rmSync 会 EBUSY：close 时删一次，再无条件延 2 秒兜底删一次
+    const rm = () => { try { fs.rmSync(dest, { force: true }); } catch { /* 清不掉就算了 */ } };
+    term.zOut.once("close", rm);
+    setTimeout(rm, 2000);
+    try { term.zOut.destroy(); } catch { /* 已关 */ }
+    term.zOut = term.zDest = null;
+  }
+  term.zMute = true;
+  term.zArmUnmute = () => {
+    clearTimeout(term.zUnmuteTimer);
+    term.zUnmuteTimer = setTimeout(() => {
+      term.zMute = false;
+      try { writePty(id, "\r"); } catch { /* 会话已没了 */ }
+    }, 3000);
+  };
+  term.zArmUnmute();
+  status(id, "已取消传输");
+  // 实测：firehose 状态的 lrzsz sz/rz 收到 CAN 会停发但挂死不退出（屏蔽 TERM/HUP），
+  // 还会拖住它所在的 sshd 会话；唯一可靠清理是 -9。开一条隐形一次性会话去 pkill，
+  // 本机还有其它传输在进行时跳过，避免误杀并发传输
+  setTimeout(() => {
+    for (const t of terms.values()) if (t !== term && t.zActive && t.zActive()) return;
+    const session = state.sessions.find((item) => item.id === baseId(id));
+    if (!session || session.kind === "local" || !terms.has(id)) return;
+    const killId = session.id + "~zkill";
+    connect(killId, 80, 24).then(() => {
+      writePty(killId, "pkill -9 -x sz; pkill -9 -x rz; true\r");
+      setTimeout(() => { try { hostSend({ op: "kill", id: killId }); } catch { /* 已退出 */ } }, 4000);
+    }).catch(() => { /* 连不上就算了，sz 挂着不碍本机 */ });
+  }, 1500);
 });
 
 ipcMain.handle("upload-paths", (_e, { id, paths }) => {

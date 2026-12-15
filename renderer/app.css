@@ -39,6 +39,29 @@ button:hover { background: #505050; }
 .pane.active { display: block; }
 .pane .term { height: 100%; }
 footer { min-height: 28px; padding: 4px 8px; border-top: 1px solid #333; color: #bbb; font-size: 12px; }
+/* Xshell 风格传输弹窗（非模态） */
+#zdlg { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); margin: 0; border: 1px solid #555; border-radius: 6px; padding: 0; min-width: 400px; max-width: 520px; }
+.zdlg-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid #444; font-weight: 600; font-size: 13px; }
+.zdlg-head button { border: 0; background: transparent; padding: 0 6px; font-size: 16px; line-height: 1; }
+.zdlg-bar { margin: 16px 12px 6px; height: 14px; border: 1px solid #555; background: #1c1c1c; }
+#zdlg-fill { height: 100%; width: 0%; background: #3a8f3a; transition: width .2s; }
+.zdlg-fields { margin: 10px 12px 14px; border-collapse: collapse; font-size: 12px; width: calc(100% - 24px); }
+.zdlg-fields td { padding: 2px 8px 2px 0; color: #aaa; white-space: nowrap; vertical-align: top; }
+.zdlg-fields td:last-child { color: #eee; word-break: break-all; }
+.zdlg-foot { display: flex; justify-content: flex-end; padding: 0 12px 12px; }
+#zdlg-cancel { border-color: #b66; color: #f3d6d6; }
+#zdlg-cancel:hover { background: #7a3535; }
+body.light .zdlg-head { border-color: #ccc; }
+body.light .zdlg-bar { background: #e3e3e3; border-color: #999; }
+body.light .zdlg-fields td { color: #666; }
+body.light .zdlg-fields td:last-child { color: #111; }
+body.light #zdlg-cancel { color: #822; border-color: #c88; }
+body.green .zdlg-head { border-color: #2c5c2c; }
+body.green .zdlg-bar { background: #061306; border-color: #3a6f3a; }
+body.green #zdlg-fill { background: #2f9f2f; }
+body.green .zdlg-fields td { color: #8fc98f; }
+body.green .zdlg-fields td:last-child { color: #d6ffd6; }
+body.green #zdlg-cancel { color: #ffd7d7; border-color: #966; }
 dialog { border: 1px solid #444; background: #252526; color: #ddd; border-radius: 8px; width: min(460px, calc(100% - 32px)); }
 dialog form { display: flex; flex-direction: column; gap: 8px; }
 label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #bbb; }

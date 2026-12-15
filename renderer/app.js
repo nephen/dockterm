@@ -254,6 +254,49 @@ function showTab(id) {
   renderQuick();
 }
 
+// Xshell 风格传输弹窗：main 推 zstate（起/停）与 zprog（进度）；非模态，× 只隐藏不取消
+let zCur = null;
+function zFmtBytes(n) {
+  if (!Number.isFinite(n) || n < 0) n = 0;
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : String(Math.round(n))) + " " + u[i];
+}
+xs.onZState(({ id, active: on }) => {
+  if (on) {
+    zCur = { id, rate: 0, lastGot: 0, lastT: Date.now() };
+    $("zdlg-title").textContent = "文件传输";
+    $("zdlg-name").textContent = "";
+    $("zdlg-size").textContent = "-";
+    $("zdlg-got").textContent = "0 B";
+    $("zdlg-rate").textContent = "-";
+    $("zdlg-fill").style.width = "0%";
+    if (!$("zdlg").open) $("zdlg").show();
+  } else if (zCur && zCur.id === id) {
+    $("zdlg").close();
+    zCur = null;
+  }
+});
+xs.onZProg((p) => {
+  if (!zCur || zCur.id !== p.id) return;
+  $("zdlg-title").textContent = p.dir === "up" ? "文件传输: 用ZMODEM发送" : "文件传输: 用ZMODEM接收";
+  $("zdlg-name").textContent = p.name;
+  $("zdlg-size").textContent = zFmtBytes(p.size);
+  $("zdlg-got").textContent = zFmtBytes(p.got);
+  const now = Date.now();
+  const dt = (now - zCur.lastT) / 1000;
+  if (dt >= 0.5) {
+    zCur.rate = 0.7 * (zCur.rate || 0) + 0.3 * ((p.got - zCur.lastGot) / dt);
+    zCur.lastGot = p.got;
+    zCur.lastT = now;
+  }
+  $("zdlg-rate").textContent = zFmtBytes(zCur.rate) + "/s";
+  $("zdlg-fill").style.width = (p.size ? Math.min(100, p.got * 100 / p.size) : 0).toFixed(1) + "%";
+});
+$("zdlg-cancel").onclick = () => { if (zCur) xs.zCancel(zCur.id).catch(() => {}); };
+$("zdlg-x").onclick = () => $("zdlg").close();
+
 function closeTab(id) {
   const tab = tabs.get(id);
   if (!tab) return;
