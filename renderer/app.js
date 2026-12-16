@@ -380,9 +380,62 @@ function sessionFields() {
   ];
 }
 
+// 已存密码的查看/复制（浏览器存密码同款语义）：先过 Windows 登录密码闸门。
+// 闸门与明文都用独立小 dialog，不复用 #modal——编辑表单的草稿不能被原地换内容毁掉
+function winGate() {
+  return new Promise((res) => {
+    const d = $("secdlg");
+    $("secdlg-title").textContent = "系统验证：输入当前 Windows 登录密码";
+    $("secdlg-body").innerHTML = `<input id="sec-pass" type="password" autofocus><div class="actions"><button type="button" id="sec-ok">验证</button><button type="button" id="sec-no">取消</button></div>`;
+    d.showModal();
+    const finish = (v) => { d.onclose = null; d.close(); res(v); };
+    d.onclose = () => res(false);
+    $("sec-no").onclick = () => finish(false);
+    $("sec-ok").onclick = async () => {
+      const ok = await xs.verifyWinPass($("sec-pass").value).catch(() => false);
+      if (!ok) { $("sec-pass").value = ""; $("sec-pass").placeholder = "密码不对，再试"; return; }
+      finish(true);
+    };
+    $("sec-pass").onkeydown = (e) => { if (e.key === "Enter") $("sec-ok").click(); };
+  });
+}
+
+function secretRowHtml(session) {
+  const parts = [];
+  if (session.hasLoginSecret) parts.push(`<span>已存登录密码</span><button type="button" data-sec="login:show">查看</button><button type="button" data-sec="login:copy">复制</button>`);
+  if (session.hasSudoSecret) parts.push(`<span>已存 sudo 密码</span><button type="button" data-sec="sudo:show">查看</button><button type="button" data-sec="sudo:copy">复制</button>`);
+  return parts.length ? `<div class="secret-row">${parts.join("")}</div>` : "";
+}
+
+function wireSecretButtons(session) {
+  for (const b of $("modal-form").querySelectorAll("[data-sec]")) {
+    b.onclick = async () => {
+      const [kind, act] = b.dataset.sec.split(":");
+      if (!(await winGate())) return;
+      if (act === "copy") {
+        const n = await xs.copySecret(session.id, kind).catch(() => 0);
+        $("status").textContent = n ? `已复制${kind === "login" ? "登录" : " sudo "}密码（${n} 字符）` : "没有可复制的密码";
+      } else {
+        const plain = await xs.revealSecret(session.id, kind);
+        const d = $("secdlg");
+        $("secdlg-title").textContent = (kind === "login" ? "登录" : "sudo") + "密码明文";
+        $("secdlg-body").innerHTML = `<textarea readonly rows="2">${esc(plain)}</textarea><div class="actions"><button type="button" id="sec-copy">复制</button><button type="button" id="sec-done">关闭</button></div>`;
+        d.showModal();
+        $("sec-copy").onclick = () => xs.copySecret(session.id, kind).then(() => { $("sec-copy").textContent = "已复制"; });
+        $("sec-done").onclick = () => d.close();
+      }
+    };
+  }
+}
+
 async function editSession(session) {
   const local = session?.kind === "local";
-  const data = await ask(session ? "编辑会话" : "新建会话", local ? localSessionFields() : sessionFields(), session || { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true, syncSize: true, jumpMode: "nested" });
+  const defaults = { port: 22, sudoSame: true, autoFillLogin: true, autoFillSudo: true, syncSize: true, jumpMode: "nested" };
+  const list = local ? localSessionFields() : sessionFields();
+  const withSecrets = session && !local && (session.hasLoginSecret || session.hasSudoSecret);
+  const promise = ask(session ? "编辑会话" : "新建会话", withSecrets ? fields(list, session) + secretRowHtml(session) : list, session || defaults);
+  if (withSecrets) wireSecretButtons(session);
+  const data = await promise;
   if (!data) return;
   if (session) data.id = session.id;
   if (local) data.kind = "local";

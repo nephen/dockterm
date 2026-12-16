@@ -86,4 +86,22 @@ async function set(file, kind, host, port, username, secret) {
   save(file, data);
 }
 
-module.exports = { get, set, entryKey, load };
+// 查看/复制已存密码前的授权闸门：验证当前 Windows 登录密码（浏览器存密码同款语义）。
+// 注意这只是 UI 授权层，不是加密边界：DPAPI CurrentUser 同用户进程本就不需要密码能解。
+// PrincipalContext 对 Microsoft 账号可能验不过（本机库），失败时提示用别的方式。
+const VERIFY = `
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+$b64 = [Console]::In.ReadToEnd().Trim()
+$pw = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))
+Add-Type -AssemblyName System.DirectoryServices.AccountManagement
+$ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext([System.DirectoryServices.AccountManagement.ContextType]::Machine)
+[Console]::Out.Write($ctx.ValidateCredentials([Environment]::UserName, $pw).ToString().ToLower())
+`;
+
+async function verifyWindowsPassword(pass) {
+  const out = await runPs(VERIFY, Buffer.from(String(pass), "utf8").toString("base64"));
+  return out === "true";
+}
+
+module.exports = { get, set, entryKey, load, verifyWindowsPassword };

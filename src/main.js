@@ -44,7 +44,22 @@ function findNode() {
 }
 
 function send(channel, payload) {
+  if (channel === "state") payload = withSecretFlags(payload);
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+}
+
+// 给渲染层的 state 附上「是否已存密码」标记（只布尔，不含明文）；
+// 落盘的 sessions.json 与 HTTP API 的 publicState 都不带这两个字段
+function withSecretFlags(st) {
+  const ventries = vault.load(vaultFile).entries;
+  return {
+    ...st,
+    sessions: st.sessions.map((s) => ({
+      ...s,
+      hasLoginSecret: !!ventries[vault.entryKey("login", s.host, s.port, s.username)],
+      hasSudoSecret: !!ventries[vault.entryKey("sudo", s.host, s.port, s.username)],
+    })),
+  };
 }
 
 function status(id, text) {
@@ -530,10 +545,15 @@ function publicState() {
   return {
     folders: state.folders,
     jumps: state.jumps,
-    sessions: state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode }) => ({
-      id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode,
-      connected: [...terms.keys()].some((k) => baseId(k) === id),
-    })),
+    sessions: (() => {
+      const ventries = vault.load(vaultFile).entries;
+      return state.sessions.map(({ id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode }) => ({
+        id, folderId, name, host, port, username, note, commands, sudoSame, autoFillLogin, autoFillSudo, syncSize, jumpId, jumpMode,
+        connected: [...terms.keys()].some((k) => baseId(k) === id),
+        hasLoginSecret: !!ventries[vault.entryKey("login", host, port, username)],
+        hasSudoSecret: !!ventries[vault.entryKey("sudo", host, port, username)],
+      }));
+    })(),
     quickCommands: state.quickCommands,
   };
 }
@@ -787,7 +807,7 @@ app.on("before-quit", () => {
   if (host) host.kill();
 });
 
-ipcMain.handle("get-state", () => state);
+ipcMain.handle("get-state", () => withSecretFlags(state));
 
 ipcMain.handle("save-session", async (_e, input) => {
   await upsertSession(input);
@@ -1130,6 +1150,23 @@ ipcMain.handle("download-update", () => downloadUpdate());
 ipcMain.handle("apply-update", () => applyUpdate());
 ipcMain.handle("open-release", () => {
   if (updateInfo && updateInfo.page) shell.openExternal(updateInfo.page);
+});
+
+// 已存密码的查看/复制：先过 Windows 登录密码闸门（浏览器存密码同款语义）；
+// 明文只在这两个 invoke 的返回值里过一次性 IPC，复制路径明文不进渲染进程
+ipcMain.handle("verify-win-pass", (_e, pass) => vault.verifyWindowsPassword(String(pass || "")));
+ipcMain.handle("reveal-secret", async (_e, { id, kind }) => {
+  const session = state.sessions.find((item) => item.id === baseId(id));
+  if (!session) return "";
+  return recall(kind, session);
+});
+ipcMain.handle("copy-secret", async (_e, { id, kind }) => {
+  const session = state.sessions.find((item) => item.id === baseId(id));
+  if (!session) return 0;
+  const secret = await recall(kind, session);
+  if (!secret) return 0;
+  clipboard.writeText(secret);
+  return secret.length;
 });
 
 ipcMain.handle("copy", (_e, text) => clipboard.writeText(String(text || "")));
