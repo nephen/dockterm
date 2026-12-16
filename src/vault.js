@@ -109,9 +109,13 @@ function logonBindings() {
       const koffi = require("koffi");
       const advapi = koffi.load("advapi32.dll");
       const kernel32 = koffi.load("kernel32.dll");
-      // 出参用 uintptr_t *：koffi 对 void * 传 [null] 会报 ambiguous value
+      // 出参用 uintptr_t *：koffi 对 void * 传 [null] 会报 ambiguous value；
+      // 域参数同理：logonN 用 uintptr_t 传 0 表示 NULL 域（让系统自己路由 UPN/MSA/域）
+      const secur32 = koffi.load("secur32.dll");
       _logon = {
-        logon: advapi.func("bool __stdcall LogonUserW(void *user, void *domain, void *pass, uint32_t logon, uint32_t provider, uintptr_t *token)"),
+        logonN: advapi.func("bool __stdcall LogonUserW(void *user, uintptr_t domain, void *pass, uint32_t logon, uint32_t provider, uintptr_t *token)"),
+        logonD: advapi.func("bool __stdcall LogonUserW(void *user, void *domain, void *pass, uint32_t logon, uint32_t provider, uintptr_t *token)"),
+        userNameEx: secur32.func("bool __stdcall GetUserNameExW(int format, void *buf, uint32_t *len)"),
         close: kernel32.func("bool __stdcall CloseHandle(uintptr_t handle)"),
         lastError: kernel32.func("uint32_t __stdcall GetLastError()"),
       };
@@ -123,17 +127,41 @@ function logonBindings() {
 }
 const wide = (s) => Buffer.from(s + "\0", "utf16le");
 
+// NameUserPrincipal=2：MSA 返回微软账号邮箱、域返回 user@domain，都是 LogonUser 认的登录主体；
+// 拿不到（工作组本地账户常见）就退回 SAM 名
+function currentIdentity() {
+  const b = logonBindings();
+  try {
+    const buf = Buffer.alloc(1024);
+    const len = [512];
+    if (b.userNameEx(2, buf, len)) {
+      const s = buf.toString("utf16le", 0, Math.min(buf.length, len[0] * 2)).replace(/\0+$/, "");
+      if (s) return s;
+    }
+  } catch { /* 拿不到就用 SAM 名 */ }
+  return require("os").userInfo().username;
+}
+
 function logonFast(pass) {
   const b = logonBindings();
   if (!b) return "n/a";
   try {
     const token = [0];
-    const ok = b.logon(wide(require("os").userInfo().username), wide("."), wide(pass), 3, 0, token);
-    if (ok) {
+    // 1) UPN/MSA/域主体 + NULL 域 + NETWORK（只验不建会话）
+    if (b.logonN(wide(currentIdentity()), 0, wide(pass), 3, 0, token)) {
       try { b.close(token[0]); } catch { /* 句柄关不掉无所谓 */ }
       return true;
     }
-    return b.lastError();
+    const err = b.lastError();
+    if (err === 1326) return 1326; // 密码错，秒判（单次尝试，不触发域锁定）
+    // 2) NETWORK 被策略拒等非密码错误：换 SAM 名 + 本机域 + INTERACTIVE 再试一次
+    if (b.logonD(wide(require("os").userInfo().username), wide("."), wide(pass), 2, 0, token)) {
+      try { b.close(token[0]); } catch { /* 同上 */ }
+      return true;
+    }
+    const err2 = b.lastError();
+    if (err2 === 1326) return 1326;
+    return "n/a"; // 其它错误码交给 PowerShell 兜底
   } catch {
     return "n/a";
   }
