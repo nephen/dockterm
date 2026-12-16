@@ -393,8 +393,18 @@ function winGate() {
     $("sec-no").onclick = () => finish(false);
     $("sec-ok").onclick = async () => {
       if (!$("sec-pass").value) { $("sec-pass").placeholder = "先输入密码"; return; }
+      // 兜底路径（PowerShell 冷启动）要几秒，没 pending 态看着像没反应
+      const okBtn = $("sec-ok");
+      okBtn.disabled = true;
+      okBtn.textContent = "验证中…";
       const ok = await xs.verifyWinPass($("sec-pass").value).catch(() => false);
-      if (!ok) { $("sec-pass").value = ""; $("sec-pass").placeholder = "密码不对，再试"; return; }
+      if (!ok) {
+        $("sec-pass").value = "";
+        $("sec-pass").placeholder = "密码不对，再试";
+        okBtn.disabled = false;
+        okBtn.textContent = "验证";
+        return;
+      }
       finish(true);
     };
     $("sec-pass").onkeydown = (e) => { if (e.key === "Enter") $("sec-ok").click(); };

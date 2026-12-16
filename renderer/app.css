@@ -69,6 +69,7 @@ body.green #zdlg-cancel { color: #ffd7d7; border-color: #966; }
 #secdlg-body input, #secdlg-body textarea { width: 100%; box-sizing: border-box; }
 /* 按钮行和输入框拉开距离，别贴着误点 */
 #secdlg-body .actions { margin-top: 16px; }
+#secdlg-body button:disabled { opacity: .55; cursor: default; }
 body.light .secret-row { color: #666; border-color: #ccc; }
 body.green .secret-row { color: #8fc98f; border-color: #2c5c2c; }
 dialog { border: 1px solid #444; background: #252526; color: #ddd; border-radius: 8px; width: min(460px, calc(100% - 32px)); }
