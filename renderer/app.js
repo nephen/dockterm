@@ -392,6 +392,7 @@ function winGate() {
     d.onclose = () => res(false);
     $("sec-no").onclick = () => finish(false);
     $("sec-ok").onclick = async () => {
+      if (!$("sec-pass").value) { $("sec-pass").placeholder = "先输入密码"; return; }
       const ok = await xs.verifyWinPass($("sec-pass").value).catch(() => false);
       if (!ok) { $("sec-pass").value = ""; $("sec-pass").placeholder = "密码不对，再试"; return; }
       finish(true);

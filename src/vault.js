@@ -99,7 +99,50 @@ $ctx = New-Object System.DirectoryServices.AccountManagement.PrincipalContext([S
 [Console]::Out.Write($ctx.ValidateCredentials([Environment]::UserName, $pw).ToString().ToLower())
 `;
 
+// 快路径：koffi 直调 LogonUserW（NETWORK 型，只验密码不建交互会话），毫秒级。
+// 1326=ERROR_LOGON_FAILURE 直接判错；其它错误码（账号策略/MSA 离线等）才退回
+// PowerShell PrincipalContext 兑底——冷启动 PowerShell 要 3~6 秒，不能走常路
+let _logon = undefined;
+function logonBindings() {
+  if (_logon === undefined) {
+    try {
+      const koffi = require("koffi");
+      const advapi = koffi.load("advapi32.dll");
+      const kernel32 = koffi.load("kernel32.dll");
+      // 出参用 uintptr_t *：koffi 对 void * 传 [null] 会报 ambiguous value
+      _logon = {
+        logon: advapi.func("bool __stdcall LogonUserW(void *user, void *domain, void *pass, uint32_t logon, uint32_t provider, uintptr_t *token)"),
+        close: kernel32.func("bool __stdcall CloseHandle(uintptr_t handle)"),
+        lastError: kernel32.func("uint32_t __stdcall GetLastError()"),
+      };
+    } catch {
+      _logon = null;
+    }
+  }
+  return _logon;
+}
+const wide = (s) => Buffer.from(s + "\0", "utf16le");
+
+function logonFast(pass) {
+  const b = logonBindings();
+  if (!b) return "n/a";
+  try {
+    const token = [0];
+    const ok = b.logon(wide(require("os").userInfo().username), wide("."), wide(pass), 3, 0, token);
+    if (ok) {
+      try { b.close(token[0]); } catch { /* 句柄关不掉无所谓 */ }
+      return true;
+    }
+    return b.lastError();
+  } catch {
+    return "n/a";
+  }
+}
+
 async function verifyWindowsPassword(pass) {
+  const fast = logonFast(String(pass));
+  if (fast === true) return true;
+  if (fast === 1326) return false;
   const out = await runPs(VERIFY, Buffer.from(String(pass), "utf8").toString("base64"));
   return out === "true";
 }
