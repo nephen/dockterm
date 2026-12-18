@@ -1,7 +1,7 @@
 {
   "name": "dockterm",
   "productName": "dockterm",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "private": true,
   "description": "Small Windows SSH terminal with password memory, quick commands, and ZMODEM",
   "license": "MIT",
