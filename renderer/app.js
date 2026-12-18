@@ -117,6 +117,10 @@ function tabMenu(event, id) {
       const nums = [...tabs.keys()].filter((k) => baseOf(k) === base).map((k) => (k.includes("~") ? Number(k.split("~")[1]) : 1));
       openTab(base + "~" + (Math.max(...nums) + 1));
     }],
+    ["复制连接信息", () => {
+      const s = state.sessions.find((x) => x.id === baseOf(id));
+      if (s && s.kind !== "local") copyConnInfo(s);
+    }],
     ["关闭", () => closeTab(id)],
   ]) {
     const button = document.createElement("button");
@@ -412,6 +416,21 @@ function winGate() {
   });
 }
 
+// 右键「复制连接信息」：分享给别人的主机信息；存过密码先过 Windows 登录密码闸门
+async function copyConnInfo(session) {
+  const lines = ["IP: " + session.host, "端口: " + (session.port || 22), "用户名: " + (session.username || "root")];
+  let pw = "";
+  if (session.hasLoginSecret) {
+    if (!(await winGate())) return;
+    pw = await xs.revealSecret(session.id, "login");
+  }
+  lines.push(pw ? "密码: " + pw : "密码: 免密或未存（登录时手输）");
+  const jump = session.jumpId && (state.jumps || []).find((j) => j.id === session.jumpId);
+  if (jump) lines.push("注: 本机经跳板机连接：" + jump.username + "@" + jump.host + ":" + jump.port);
+  await xs.copy(lines.join("\n"));
+  $("status").textContent = "已复制连接信息" + (pw ? "（含密码）" : "");
+}
+
 function secretRowHtml(session) {
   const parts = [];
   if (session.hasLoginSecret) parts.push(`<span>已存登录密码</span><button type="button" data-sec="login:show">查看</button><button type="button" data-sec="login:copy">复制</button>`);
@@ -475,7 +494,10 @@ function sessionMenu(event, session) {
   menu.className = "ctx";
   menu.style.left = event.clientX + "px";
   menu.style.top = event.clientY + "px";
-  for (const [text, run] of [["连接", () => openTab(session.id)], ["编辑", () => editSession(session)], ["删除", () => xs.deleteSession(session.id).catch(toast)]]) {
+  const items = [["连接", () => openTab(session.id)], ["编辑", () => editSession(session)]];
+  if (session.kind !== "local") items.push(["复制连接信息", () => copyConnInfo(session)]);
+  items.push(["删除", () => xs.deleteSession(session.id).catch(toast)]);
+  for (const [text, run] of items) {
     const button = document.createElement("button");
     button.textContent = text;
     button.onclick = () => { menu.remove(); run(); };
