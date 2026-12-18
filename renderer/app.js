@@ -397,10 +397,11 @@ function winGate() {
       const okBtn = $("sec-ok");
       okBtn.disabled = true;
       okBtn.textContent = "验证中…";
-      const ok = await xs.verifyWinPass($("sec-pass").value).catch(() => false);
-      if (!ok) {
+      const r = await xs.verifyWinPass($("sec-pass").value).catch(() => ({ ok: false, attempts: ["验证进程异常"] }));
+      if (!r.ok) {
         $("sec-pass").value = "";
-        $("sec-pass").placeholder = "密码不对，再试";
+        // 带上失败链路与错误码：异地（尤其域机）排障不用再靠猜
+        $("sec-pass").placeholder = r.attempts ? "密码不对（" + r.attempts.join(" · ") + "）" : "密码不对，再试";
         okBtn.disabled = false;
         okBtn.textContent = "验证";
         return;
