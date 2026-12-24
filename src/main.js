@@ -9,9 +9,9 @@ const vault = require("./vault");
 const updater = require("./updater");
 const { FillController, consumeTypedSecret, shellPrompt } = require("./prompt");
 const { feedZmodem, toleratePingZRPOS } = require("./zmodem-feed");
+const ssh2session = require("./ssh2-session");
 const Zmodem = require("zmodem.js");
 
-const SSH = "C:\\Windows\\System32\\OpenSSH\\ssh.exe";
 // 同一会话可开多个连接（Xshell 的「复制会话」）：实例 id = 会话id~序号，首个实例保持纯会话id
 const baseId = (id) => String(id).split("~")[0];
 const KEYGEN = "C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe";
@@ -74,54 +74,19 @@ function hostSend(msg) {
 
 function writePty(id, data) {
   const buf = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
+  const ssh = terms.get(id)?.ssh;
+  if (ssh) { ssh.write(buf); return; }
   hostSend({ op: "write", id, data: buf.toString("base64") });
 }
 
-function quoteWin(arg) {
-  const text = String(arg);
-  if (!/[ \t"]/.test(text)) return text;
-  return '"' + text.replace(/(\\*)"/g, "$1$1\\\"").replace(/(\\+)$/, "$1$1") + '"';
+function closeTerm(id) {
+  const ssh = terms.get(id)?.ssh;
+  if (ssh) { ssh.close(); return; }
+  if (terms.has(id)) hostSend({ op: "kill", id });
 }
 
 function shQuote(text) {
   return "'" + String(text).replace(/'/g, `'\\''`) + "'";
-}
-
-// 起 shell 前用 OSC 标题序列把本会话的 pts 报回来（渲染器不听 title，通道空闲），
-// 取消传输时据此 pkill -t 精确清场，不误杀同机其它会话的 sz/rz；报不回来就退回全主机 pkill
-const TTY_PROBE = `printf '\\033]0;%s\\007' "$(tty 2>/dev/null)"`;
-
-function sshCommand(session, cols, rows, jump) {
-  const user = session.username || "root";
-  // ssh.exe 没有控制台时问不到窗口尺寸，只能给远端申请 0x0 的 pty；zsh 只好按 terminfo 的 80 列算换行，
-  // 长自动建议就错位。这里在起 shell 前把尺寸补上（容器会从外层继承，一并治好）。
-  // 代价：拖窗口/改字号后这个值会过期，要重开会话才跟上。
-  let remoteCmd = "";
-  if (session.syncSize !== false && Number(cols) > 0 && Number(rows) > 0) {
-    remoteCmd = `stty rows ${Math.round(rows)} cols ${Math.round(cols)} 2>/dev/null; ${TTY_PROBE}; exec "\${SHELL:-/bin/sh}" -l`;
-  }
-  const opts = ["-tt", "-o", "StrictHostKeyChecking=accept-new", "-o", "NumberOfPasswordPrompts=3"];
-  if (jump && session.jumpMode === "nested") {
-    // 二跳：在跳板机上再 ssh，用跳板上的密钥认目标机（chinatraveljoy 那类只认跳板密钥的机器）。
-    // 坑：Windows ssh.exe 会给「含空格且不含双引号」的远程参数再包一层双引号，shQuote 的单引号会被当成字面量；
-    // 所以内层远程命令自己带双引号（ssh.exe 就不再加），\${SHELL} 防跳板展开、留给目标机展开
-    // 内层用 StrictHostKeyChecking=no：跳板上的 OpenSSH 可能很老（CentOS7 是 7.4，不认 accept-new），
-    // 与用户现有的 ctjrun 两跳脚本一致；外层 Windows ssh.exe 仍是 accept-new
-    const inner = ["ssh", "-tt", "-o", "StrictHostKeyChecking=no", "-o", "NumberOfPasswordPrompts=3", "-p", String(session.port), user + "@" + session.host];
-    if (remoteCmd) {
-      // 跳板层会先解析一遍双引号内内容：$(tty) 加反斜杠留给目标机展开
-      const nestedRemote = "stty rows " + Math.round(rows) + " cols " + Math.round(cols) + " 2>/dev/null; " + TTY_PROBE.replace("$(tty", "\\$(tty") + "; exec \\" + "${SHELL:-/bin/sh} -l";
-      inner.push('"' + nestedRemote + '"');
-    }
-    const args = [SSH, ...opts, "-p", String(jump.port), (jump.username || "root") + "@" + jump.host, inner.join(" ")];
-    return args.map(quoteWin).join(" ");
-  }
-  const args = [SSH, ...opts];
-  if (jump) args.push("-J", (jump.username || "root") + "@" + jump.host + ":" + jump.port);
-  args.push("-p", String(session.port), user + "@" + session.host);
-  if (remoteCmd) args.push(remoteCmd);
-  // 不用 BatchMode：没存密码的会话也要能当场输一次（dockterm 会识别提示并记住）
-  return args.map(quoteWin).join(" ");
 }
 
 function normalizeHotkey(spec) {
@@ -460,55 +425,51 @@ function startHost() {
   });
 }
 
+function deliver(id, gen, buf) {
+  onHostLine(JSON.stringify({ ev: "data", id, gen, data: buf.toString("base64") }));
+}
+
 async function connect(id, cols, rows) {
   if (terms.has(id)) return;
   const session = state.sessions.find((item) => item.id === baseId(id));
   if (!session) throw new Error("会话不存在");
   const local = session.kind === "local";
   const shell = LOCAL_SHELLS[session.shell] || LOCAL_SHELLS.ps;
-  if (!local && !fs.existsSync(SSH)) throw new Error("找不到 " + SSH);
   const jump = !local && session.jumpId ? state.jumps.find((j) => j.id === session.jumpId) : null;
   if (!local && session.jumpId && !jump) throw new Error("选过的跳板机已被删除，编辑会话重选");
   const secret = local ? "" : await secretFor(session, "login");
   const jumpSecret = jump ? await recall("login", jump) : "";
-  // 密码分发：二跳时 askpass 只喂跳板（目标机的密码提示出现在终端里，由既有的提示识别/自动填入处理）；
-  // -J 时两段都由本机 ssh.exe 问 askpass，用 map 按提示里的主机名分发，避免串密码
-  let passEnv = null;
-  if (jump && session.jumpMode === "nested") {
-    if (jumpSecret) passEnv = { DOCKTERM_SSH_PASS: jumpSecret };
-  } else if (jump) {
-    const entries = [];
-    if (jumpSecret) entries.push({ match: jump.host, pass: jumpSecret });
-    if (secret) entries.push({ match: session.host, pass: secret });
-    if (entries.length) passEnv = { DOCKTERM_SSH_PASS_MAP: JSON.stringify(entries) };
-  } else if (secret) {
-    passEnv = { DOCKTERM_SSH_PASS: secret };
-  }
   const term = { id, gen: crypto.randomUUID(), fill: new FillController(), capture: null, arm: false, tail: Buffer.alloc(0), local };
   if (local) term.zActive = () => false;
   else attachZmodem(term);
   terms.set(id, term);
-  hostSend({
-    op: "spawn",
-    id,
-    gen: term.gen,
-    // 本机 shell 需要真控制台才有回显、行编辑和正确尺寸，所以走 ConPTY；
-    // ssh 会话继续走管道，那是 ZMODEM 字节保真的前提
-    pty: local,
-    command: local ? shell.command : sshCommand(session, cols, rows, jump),
-    cwd: app.getPath("home"),
-    cols: cols || 80,
-    rows: rows || 24,
-    env: passEnv ? {
-      SSH_ASKPASS: path.join(__dirname, "askpass.cmd"),
-      SSH_ASKPASS_REQUIRE: "force",
-      DISPLAY: "1",
-      DOCKTERM_NODE: findNode(),
-      ELECTRON_RUN_AS_NODE: "1",
-      ...passEnv,
-    } : undefined,
-  });
   status(id, local ? "本机终端 " + shell.label : "正在连接 " + (session.username || "root") + "@" + session.host + (jump ? "（经 " + jump.name + "）" : ""));
+  if (local) {
+    hostSend({
+      op: "spawn", id, gen: term.gen, pty: true,
+      command: shell.command, cwd: app.getPath("home"),
+      cols: cols || 80, rows: rows || 24,
+    });
+    return;
+  }
+  try {
+    term.ssh = await ssh2session.open({
+      session, jump, secret, jumpSecret, cols, rows,
+      onData(buf) { if (terms.get(id)?.gen === term.gen) deliver(id, term.gen, buf); },
+      onExit(code) { onHostLine(JSON.stringify({ ev: "exit", id, gen: term.gen, code })); },
+      onHostKeyChanged() {
+        if (!term.hostKeyWarn) {
+          term.hostKeyWarn = true;
+          send("hostkey", { id, host: session.host, port: session.port });
+        }
+      },
+    });
+  } catch (err) {
+    if (terms.get(id)?.gen !== term.gen) return;
+    terms.delete(id);
+    status(id, err.message || String(err));
+    send("exit", { id, code: 1 });
+  }
 }
 
 function cleanSession(input, prev) {
@@ -816,7 +777,7 @@ ipcMain.handle("save-session", async (_e, input) => {
 
 ipcMain.handle("delete-session", async (_e, id) => {
   const session = state.sessions.find((item) => item.id === id);
-  for (const tid of [...terms.keys()]) if (baseId(tid) === id) hostSend({ op: "kill", id: tid });
+  for (const tid of [...terms.keys()]) if (baseId(tid) === id) closeTerm(tid);
   if (session) {
     await remember("login", session, "");
     await remember("sudo", session, "");
@@ -913,8 +874,13 @@ ipcMain.handle("save-settings", (_e, settings) => {
 });
 
 ipcMain.handle("connect", (_e, { id, cols, rows }) => connect(id, cols, rows));
-ipcMain.handle("disconnect", (_e, id) => { if (terms.has(id)) hostSend({ op: "kill", id }); });
-ipcMain.handle("resize", (_e, { id, cols, rows }) => { if (terms.has(id)) hostSend({ op: "resize", id, cols, rows }); });
+ipcMain.handle("disconnect", (_e, id) => closeTerm(id));
+ipcMain.handle("resize", (_e, { id, cols, rows }) => {
+  const term = terms.get(id);
+  if (!term) return;
+  if (term.ssh) term.ssh.resize(cols, rows);
+  else hostSend({ op: "resize", id, cols, rows });
+});
 
 ipcMain.handle("write", async (_e, { id, text }) => {
   const term = terms.get(id);
@@ -1024,7 +990,7 @@ ipcMain.handle("zmodem-cancel", (_e, id) => {
     const pk = ttyName ? `pkill -9 -t ${ttyName} -x sz; pkill -9 -t ${ttyName} -x rz` : "pkill -9 -x sz; pkill -9 -x rz";
     connect(killId, 80, 24).then(() => {
       writePty(killId, pk + "; true\r");
-      setTimeout(() => { try { hostSend({ op: "kill", id: killId }); } catch { /* 已退出 */ } }, 4000);
+      setTimeout(() => { try { closeTerm(killId); } catch { /* 已退出 */ } }, 4000);
     }).catch(() => { /* 连不上就算了，sz 挂着不碍本机 */ });
   }, 1500);
 });

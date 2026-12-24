@@ -14,9 +14,9 @@ start.bat
 
 `start.bat` 会先 `npm run build`（esbuild 打包 `renderer/app.js` → `renderer/bundle.js`），再起 Electron。开发时直接 `npm start` 一样。
 
-窗口默认**最大化启动**（跟 Xshell 一样）。这不是为了好看：远端 pty 尺寸只在连接时同步一次，窗口一最大化就基本不再改尺寸，也就不会碰到「拖完窗口要重连」那条限制。真要改尺寸（还原/缩放字号），点「重连」重新同步即可。
+窗口默认最大化启动。SSH 会话由内置客户端申请远端 pty，拖窗口或改字号会发 `window-change`，远端尺寸跟着变，不用重连。
 
-依赖 Windows 自带组件：`C:\Windows\System32\OpenSSH\ssh.exe`、PowerShell（DPAPI）、Node.js（`D:\nodejs\node.exe` 或 `C:\Program Files\nodejs\node.exe`，或用 `DOCKTERM_NODE` 指定）。
+依赖 Windows 自带 PowerShell（DPAPI）和 Node.js（`D:\nodejs\node.exe` 或 `C:\Program Files\nodejs\node.exe`，或用 `DOCKTERM_NODE` 指定）。SSH 不再调用 `ssh.exe`。清除变更的 host key 仍用 `ssh-keygen.exe`。
 
 ## 本地安装（改完代码就跑这个）
 
@@ -48,12 +48,12 @@ npm run pack
 - 侧栏自带内置「本机」分组（排最前，不可删除），本机终端会话默认都落在里面；旧数据升级后自动迁移。
 - 顶栏「本机」开一个本地 shell 标签页（PowerShell / 命令提示符 / WSL bash），用于看本机环境。本机终端走 ConPTY（真控制台，有回显、行编辑、正确尺寸），不走 ssh 也不参与 ZMODEM 与密码记忆；每种 shell 只固定一条会话，重复点是重开不是堆条目，不要了右键删掉。
 - **跳板机**：侧栏「跳板」按钮管理多台跳板（名称/主机/端口/用户名/可选密码，密码同样走 DPAPI）。会话编辑里选「跳板机」+「跳板方式」：
-  - **二跳**（默认）：在跳板上再 `ssh` 一次，用**跳板上的密钥**认目标机 —— 适合 chinatraveljoy 这类只认跳板密钥的服务器。目标机密码在终端里输一次会被记住；内层用 `StrictHostKeyChecking=no`（跳板上的 OpenSSH 可能很老，不认 accept-new）。
-  - **转发**：`-J` 隧道，用**本机密钥**认目标机，跳板只转发流量。两跳密码不同时按提示里的主机名分发（askpass map），不会串。
-  - 侧栏副标题会显示 `⇢ 跳板名`。删跳板会清掉引用它的会话的跳板设置。已知限制：二跳时若跳板本身要密码且没存，提示会被当成目标机密码处理 —— 跳板建议免密或存好密码。
-- 主机密钥变了（那台机器重装系统 / 换了同 IP 的机器）时，ssh 会拒绝连接 —— 这是防中间人的正确行为，但 dockterm 会识别那段 `REMOTE HOST IDENTIFICATION HAS CHANGED` 警告，弹窗告诉你原因，并提供「清除旧记录并重连」（背后是 `ssh-keygen -R [host]:port`，只动这一条记录，然后自动重连、按新密钥重新记录）。不确定是不是同一台机器就点取消，先核对指纹。
+  - **二跳**（默认）：先用内置客户端连跳板（真 pty），再在跳板上 `ssh`，用**跳板上的密钥**认目标机 —— 适合只认跳板密钥的服务器。目标机密码在终端里输一次会被记住；内层用 `StrictHostKeyChecking=no`（跳板上的 OpenSSH 可能很老，不认 accept-new）。拖窗口时外层 `window-change` 让跳板上的 ssh 收到 SIGWINCH，再转给目标。
+  - **转发**：先连跳板，再开一条到目标端口的隧道，第二条 SSH 在本机完成，用**本机密钥或已存密码**认目标机。跳板只转发。
+  - 侧栏副标题会显示 `⇢ 跳板名`。删跳板会清掉引用它的会话的跳板设置。跳板要密码就在跳板条目里存好；没存且本机也没有对应私钥时，连接直接失败，不会把跳板的密码提示记成目标机密码。
+- 主机密钥变了（那台机器重装系统 / 换了同 IP 的机器）时拒绝连接 —— 这是防中间人的正确行为。dockterm 读的是本机 `~/.ssh/known_hosts`：没有记录就接受并追加；对不上就弹窗，提供「清除旧记录并重连」（背后是 `ssh-keygen -R [host]:port`，只动这一条记录，然后自动重连、按新密钥重新记录）。不确定是不是同一台机器就点取消，先核对指纹。
 - 回滚行数在「设置 → 回滚行数」里选（1000 / 5000 默认 / 20000 / 50000 / 100000），改完立即作效（已开的标签页也会跟着变），存进 `settings.scrollback`。实测（100 列、每行含中文，dockterm 工作集增量）：1000 行 +6MB、5000 行 +14MB、20000 行 +47MB、50000 行 +104MB、100000 行 +223MB —— 约 2.2KB/行，**每个标签页各算一份**，十几个标签页开 10 万行就是 2GB 量级，代码里上限卡在 20 万行。
-- 连接时会把终端尺寸同步给远端（会话选项「连接时同步终端尺寸」，默认开）：实际是在远端起 shell 前跑一次 `stty rows R cols C`。不修的话 `ssh.exe` 在管道上问不到尺寸，远端 pty 是 0x0，zsh 只能按 terminfo 的 80 列算换行，**长自动建议（zsh-autosuggestions）会被甩到行尾**；容器里的 pty 尺寸是从外层继承的，所以这一条也一并治好了 `docker exec` 进去后的同样错位。已知代价：拖窗口、改字号后这个值会过期（管道传输下 `resize()` 传不到远端），**点「重连」就会按当前真实网格重新同步**。要实时 resize 得换传输层（ConPTY 毁 ZMODEM，或内置 SSH 客户端）。
+- SSH 会话的远端尺寸由协议带上：连接时按当前网格申请 pty，拖窗口或改字号时发 `window-change`。不再依赖 `ssh.exe`，也不再需要为了尺寸去重连。本机终端仍走 ConPTY。
 - 终端里 `Ctrl+V` / `Ctrl+Shift+V` 粘贴系统剪贴板（右键粘贴同一路径）；`Ctrl+C` 在有选中时复制、无选中时仍是中断信号。粘贴走 xterm 的 bracketed paste：远端 shell（zsh/bash）开了该模式时，多行内容整段插入命令行、**不逐行执行**，按回车才跑；没开该模式的 shell（如 PowerShell）行为同普通粘贴。
 - 终端字号：`Ctrl` + 鼠标滚轮，或 `Ctrl` + `=` / `-`，`Ctrl` + `0` 回到 14px。范围 10–28px，全局生效并写回设置（与设置里的「字号」同一个值）；普通滚轮仍然只滚回滚历史，不会误触缩放。
 
@@ -62,12 +62,14 @@ npm run pack
 ```
 src/            Electron 主进程
   main.js         IPC、会话、密码提示识别、本机 HTTP API
-  pty.js          WinPTY（通过 koffi 调 ConPTY）
+  pty.js          本机终端：koffi 调 ConPTY
+  ssh2-session.js 内置 SSH（直连 / 转发 / 二跳外层），resize 发 window-change
+  known-hosts.js  读写 ~/.ssh/known_hosts 的最小子集
   vault.js        DPAPI 加解密密码
   prompt.js       识别 password:/[sudo] password 提示
   zmodem-feed.js  ZMODEM 收发
   updater.js      检查 GitHub Release、下载校验 sha256、生成换文件脚本
-  pty-host.js     子进程宿主：本机终端用 spawnPty(ConPTY)，ssh 会话用 spawnPipes(管道)
+  pty-host.js     子进程宿主：只剩本机终端（ConPTY）
 renderer/       界面（xterm.js）；app.js 是源码，bundle.js 是构建产物
 src/*-check.js  在 Windows 上跑的手工自检脚本（`update-check.js` 走真实 GitHub Release；`size-check.js` 看子进程能不能读到终端尺寸；`zmodem-bytes-check.js` 对比管道与 ConPTY 的字节保真；`local-shell-check.js` 验本机 shell 能不能交互；`pass-gate-check.js` 完整走密码闸门验证链并打印每步错误码（域机误判排障用）；`tty-size-check.js` 实测远端 pty 尺寸；`autosuggest-why.js` 对照四种传输下 zsh 的渲染策略；`echo-why.js` 拆尺寸与 ECHO 谁是因）
 DOCKTERM_DUMP=<文件>  启动时把远端发来的原始字节流落盘，排查渲染/转义序列类问题用

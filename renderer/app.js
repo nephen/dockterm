@@ -374,7 +374,7 @@ function sessionFields() {
     { key: "sudoPassword", label: "单独的 sudo 密码", secret: true },
     { key: "autoFillLogin", label: "出现登录提示时自动填入", type: "check" },
     { key: "autoFillSudo", label: "出现 sudo 提示时自动填入", type: "check" },
-    { key: "syncSize", label: "连接时同步终端尺寸到远端（stty，修长自动建议错位；拖窗口后需重连）", type: "check" },
+    { key: "syncSize", label: "连接时同步终端尺寸（内置 SSH 已实时同步，此项仅保留给旧数据）", type: "check" },
     { key: "jumpId", label: "跳板机", type: "select", options: [{ value: "", label: "（直连）" }, ...(state.jumps || []).map((j) => ({ value: j.id, label: j.name + "（" + j.host + "）" }))] },
     { key: "jumpMode", label: "跳板方式", type: "select", options: [
       { value: "nested", label: "二跳：在跳板上再 ssh（用跳板上的密钥/密码认目标机）" },
@@ -717,7 +717,7 @@ function hostKeyDialog(info) {
   const form = $("modal-form");
   form.innerHTML = `<h3>主机密钥变了</h3>
     <p>${esc(session.name || session.host)}（${esc(session.host)}:${esc(session.port)}）送来的 host key
-    和本机 <code>~/.ssh/known_hosts</code> 里记录的不一致，ssh 已拒绝连接。</p>
+    和本机 <code>~/.ssh/known_hosts</code> 里记录的不一致，已拒绝连接。</p>
     <p>常见原因：那台机器重装了系统或 sshd、换了另一台同 IP 的机器。<br>
     少见但危险的原因：有人在中间截你的连接。不确定就先别清除，先核对指纹。</p>
     <div class="actions">

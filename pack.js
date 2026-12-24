@@ -39,6 +39,9 @@ fs.cpSync(
 );
 copy(path.join(root, "node_modules", "zmodem.js"), path.join(appDir, "node_modules", "zmodem.js"));
 copy(path.join(root, "node_modules", "crc-32"), path.join(appDir, "node_modules", "crc-32"));
+for (const name of ["ssh2", "asn1", "safer-buffer", "bcrypt-pbkdf", "tweetnacl"]) {
+  copy(path.join(root, "node_modules", name), path.join(appDir, "node_modules", name));
+}
 
 // 任务栏图标来自 exe 自带的图标资源，不是窗口图标：electron.exe 改名后里面还是 Electron 原子标
 const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
