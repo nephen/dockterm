@@ -158,11 +158,13 @@ async function sendFileList(term, zsession, filePaths) {
       let shown = 0;
       send("zprog", { id: term.id, dir: "up", name, size, got: 0 });
       for await (const chunk of fs.createReadStream(file, { highWaterMark: 8192 })) {
+        if (term.zDead) throw new Error("连接已断开");
         await xfer.send(chunk);
-        // 上传必须背压：zmodem.js 是无 ack 的 firehose，不等 drain 会把整个文件按磁盘速度
-        // 堆进 IPC（1.4GB 实测 main 进程 rss 冲到 3.8GB，再大就把 pty-host 压死 →「终端进程没起来」）；
-        // 等 drain 后发送速率被网络自然限速，rss 稳定在几十 MB，传输总时长不变
-        if (host && host.stdin.writableNeedDrain) await new Promise((r) => host.stdin.once("drain", r));
+        // zmodem.js 发送端不等对端确认。ssh2 的 channel 窗口一满，write 返回 false，
+        // 不等 drain 就把整个文件堆进内存，进程被系统杀掉，终端显示断开，进度却是假的。
+        if (term.zDead) throw new Error("连接已断开");
+        if (term.ssh && term.ssh.wait) await term.ssh.wait();
+        else if (host && host.stdin.writableNeedDrain) await new Promise((r) => host.stdin.once("drain", r));
         sent += chunk.length;
         if (sent - shown >= 256 * 1024 || sent === size) {
           shown = sent;
@@ -296,7 +298,7 @@ function attachZmodem(term) {
         active = false;
         term.zSession = null;
         term.zOut = term.zDest = null;
-        send("zstate", { id: term.id, active: false });
+        send("zstate", { id: term.id, active: false, failed: !!term.zDead });
       }
     },
   });
@@ -305,6 +307,23 @@ function attachZmodem(term) {
 function consumeZmodem(term, buf) {
   if (!term.sentry) return;
   feedZmodem(term.sentry, buf, term);
+}
+
+// 连接没了还在刷进度就是假传输：停掉 zmodem 会话，半截下载删掉，上传循环见 zDead 退出
+function failTransfer(term) {
+  if (!term || !term.zActive || !term.zActive()) return;
+  term.zDead = true;
+  term.zCancelled = true;
+  try { if (term.zSession && !term.zSession.aborted()) term.zSession.abort(); } catch { /* 连接已没，发不出取消字节 */ }
+  if (term.sentry) term.sentry._zsession = null;
+  if (term.zOut) {
+    const dest = term.zDest;
+    const rm = () => { try { fs.rmSync(dest, { force: true }); } catch { /* 清不掉就算了 */ } };
+    term.zOut.once("close", rm);
+    setTimeout(rm, 2000);
+    try { term.zOut.destroy(); } catch { /* 已关 */ }
+    term.zOut = term.zDest = null;
+  }
 }
 
 async function handleFill(term, text) {
@@ -386,12 +405,15 @@ function onHostLine(line) {
   if (msg.ev === "exit") {
     const term = terms.get(msg.id);
     if (term && msg.gen && term.gen !== msg.gen) return;
+    failTransfer(term);
     terms.delete(msg.id);
     send("exit", { id: msg.id, code: msg.code });
     status(msg.id, "已断开 (" + msg.code + ")");
     return;
   }
   if (msg.ev === "error") {
+    const term = terms.get(msg.id);
+    failTransfer(term);
     terms.delete(msg.id);
     status(msg.id, msg.message);
     send("exit", { id: msg.id, code: 1 });

@@ -161,8 +161,9 @@ async function open({ session, jump, secret, jumpSecret, cols, rows, knownHostsF
   }
 
   let closed = false;
+  let pending = null;
   stream.on("data", (chunk) => onData(Buffer.from(chunk)));
-  stream.stderr.on("data", (chunk) => onData(Buffer.from(chunk)));
+  if (stream.stderr) stream.stderr.on("data", (chunk) => onData(Buffer.from(chunk)));
   const finish = (code) => {
     if (closed) return;
     closed = true;
@@ -171,7 +172,16 @@ async function open({ session, jump, secret, jumpSecret, cols, rows, knownHostsF
   stream.on("close", () => finish(0));
   stream.on("error", () => finish(1));
   return {
-    write(data) { if (!closed) stream.write(data); },
+    write(data) {
+      if (closed) return;
+      const ok = stream.write(data);
+      if (!ok) pending = new Promise((resolve) => stream.once("drain", resolve));
+    },
+    wait() {
+      const p = pending;
+      pending = null;
+      return p;
+    },
     resize(nextCols, nextRows) {
       if (closed) return;
       try { stream.setWindow(nextRows, nextCols, 0, 0); } catch { /* stream already gone */ }

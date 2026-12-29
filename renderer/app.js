@@ -267,7 +267,7 @@ function zFmtBytes(n) {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return (i ? n.toFixed(1) : String(Math.round(n))) + " " + u[i];
 }
-xs.onZState(({ id, active: on }) => {
+xs.onZState(({ id, active: on, failed }) => {
   if (on) {
     zCur = { id, rate: 0, lastGot: 0, lastT: Date.now() };
     $("zdlg-title").textContent = "文件传输";
@@ -278,7 +278,11 @@ xs.onZState(({ id, active: on }) => {
     $("zdlg-fill").style.width = "0%";
     if (!$("zdlg").open) $("zdlg").show();
   } else if (zCur && zCur.id === id) {
-    $("zdlg").close();
+    if (failed) {
+      $("zdlg-title").textContent = "传输失败: 连接已断开";
+      $("zdlg-rate").textContent = "-";
+      setTimeout(() => { if ($("zdlg").open) $("zdlg").close(); }, 2500);
+    } else $("zdlg").close();
     zCur = null;
   }
 });
